@@ -1,7 +1,7 @@
 import { validateApiKey, setCorsHeaders } from "./_utils/auth.js";
 import { getGraphToken, queryMasterFormBySlug, queryWebFormVersion, getListColumnChoices, getListColumnValues, getListScopedRows } from "./_utils/graphClient.js";
-import { companyChoices, isManagedCompanyElement, resolveScopedChoices, type OrgChoice } from "./_utils/orgDirectory.js";
-import { loadCompaniesGraph } from "./_utils/orgDirectoryGraph.js";
+import { companyChoices, departmentScopedRows, isManagedCompanyElement, isOrgDepartmentElement, resolveScopedChoices, type OrgChoice } from "./_utils/orgDirectory.js";
+import { loadCompaniesGraph, loadDepartmentsGraph } from "./_utils/orgDirectoryGraph.js";
 import { forEachSurveyElement } from "./_utils/surveyWalk.js";
 import { redactLayerConfigForPublic } from "./_utils/publicLayerConfig.js";
 import { logError } from "./_utils/logger.js";
@@ -241,6 +241,37 @@ async function enrichSurveyJson(
   }
 
   await Promise.all(pending);
+
+  /*
+    On a form with a Company selector, every department question follows the
+    Organisation settings (Admin -> Organisation), narrowed by the company
+    picked - whatever list the form itself was built with. Otherwise one form
+    offers a company's department and another does not. Runs after the other
+    sources so it wins; a failed read leaves the form's own list in place.
+  */
+  let companyField = "";
+  const departmentEls: Record<string, unknown>[] = [];
+  forEachSurveyElement(surveyJson, (el) => {
+    if (!companyField && isManagedCompanyElement(el) && typeof el.name === "string") companyField = el.name;
+    else if (isOrgDepartmentElement(el)) departmentEls.push(el);
+  });
+  if (companyField && departmentEls.length > 0) {
+    spSources++;
+    try {
+      const rows = departmentScopedRows(await loadDepartmentsGraph(token));
+      if (rows.length > 0) {
+        for (const el of departmentEls) {
+          el.scopedChoices = { scopeField: companyField, rows };
+          el.choices = resolveScopedChoices(rows, "");
+          delete el.spChoicesSource;
+          delete el.spFilteredListSource;
+        }
+        choicesFetched++;
+      }
+    } catch (e: unknown) {
+      errors.push(`departments: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   return { spSources, choicesFetched, errors };
 }

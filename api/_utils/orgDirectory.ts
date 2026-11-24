@@ -314,3 +314,62 @@ export function validateDepartment(
   }
   return problems;
 }
+
+/**
+ * Words that make a question the submitter's own department question.
+ * Somebody else's department (approver, supervisor…) is not narrowed by the
+ * submitter's company, so those labels are left alone.
+ */
+const ORG_DEPARTMENT_WORDS = ["department", "dept", "division", "jabatan"];
+const ORG_FOREIGN_WORDS = ["supervisor", "superior", "approver", "manager", "hod", "head", "evaluator"];
+const ORG_CHOICE_TYPES = new Set(["dropdown", "radiogroup", "tagbox"]);
+
+function orgHasWord(haystack: string, needle: string): boolean {
+  const words = haystack.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return ` ${words} `.includes(` ${needle} `);
+}
+
+/**
+ * A choice question asking for the submitter's department — the kind that has
+ * to follow the Organisation list on every form with a Company selector, not
+ * a list typed into the form itself.
+ */
+export function isOrgDepartmentElement(el: Record<string, unknown>): boolean {
+  if (isManagedCompanyElement(el)) return false;
+  if (!ORG_CHOICE_TYPES.has(String(el.type ?? "").trim().toLowerCase())) return false;
+  const label = `${String(el.title ?? "")} ${String(el.name ?? "")}`;
+  if (ORG_FOREIGN_WORDS.some((word) => orgHasWord(label, word))) return false;
+  return ORG_DEPARTMENT_WORDS.some((word) => orgHasWord(label, word));
+}
+
+/** Active departments as scoped rows, ready for `resolveScopedChoices`. */
+export function departmentScopedRows(departments: DepartmentRow[]): ScopedRow[] {
+  return departments
+    .filter((department) => department.isActive && department.code.trim())
+    .map((department) => ({
+      value: department.code,
+      label: department.name || department.code,
+      scope: department.company,
+    }));
+}
+
+/**
+ * Maps raw list rows (REST or Graph `fields`) to department rows. A blank
+ * IsActive reads as active, as for companies.
+ */
+export function departmentRowsFromItems(
+  items: Array<{ fields?: Record<string, unknown> } | Record<string, unknown>>,
+): DepartmentRow[] {
+  return items.map((raw) => {
+    const item = raw as { fields?: Record<string, unknown> } & Record<string, unknown>;
+    const fields = (item.fields ?? item) as Record<string, unknown>;
+    const active = fields[ORG_COLUMNS.isActive];
+    return {
+      id: Number((fields.id ?? fields.Id) as unknown) || undefined,
+      name: rowText(fields[ORG_COLUMNS.name]),
+      code: rowText(fields[ORG_COLUMNS.code]),
+      company: rowText(fields[ORG_COLUMNS.company]),
+      isActive: active === undefined || active === null || active === "" ? true : Boolean(active),
+    };
+  });
+}

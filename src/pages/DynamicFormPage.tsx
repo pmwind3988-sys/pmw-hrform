@@ -29,8 +29,8 @@ import { SP_LAYER_STATUS, SP_FORM_STATUS } from "../utils/statusConstants";
 import { getDepartmentApproverLookupConfig } from "../utils/departmentApproverLookup";
 import { resolveEvaluationSubmitterRouting } from "../utils/evaluationSubmitterRouting";
 import { hasEvaluationLayer, readHarvestConfig } from "../utils/directoryHarvest";
-import { companyChoices, isManagedCompanyElement, resolveScopedChoices } from "../utils/orgDirectory";
-import { loadCompanies } from "../utils/orgDirectorySP";
+import { companyChoices, departmentScopedRows, isManagedCompanyElement, isOrgDepartmentElement, resolveScopedChoices } from "../utils/orgDirectory";
+import { loadCompanies, loadDepartments } from "../utils/orgDirectorySP";
 import { forEachSurveyElement } from "../utils/surveyWalk";
 import { harvestSubmitter } from "../utils/directoryHarvestWrite";
 import { loginRequest } from "../auth/msalConfig";
@@ -1482,6 +1482,28 @@ export default function DynamicFormPage() {
       forEachSurveyElement(clone, collect);
 
       await Promise.all(pending);
+
+      // On a form with a Company selector, every department question follows
+      // Admin -> Organisation, narrowed by the company picked, whatever list
+      // the form was built with. Mirrors api/form-config.ts. A failed read
+      // leaves the form's own list in place.
+      let companyField = "";
+      const departmentEls: Record<string, unknown>[] = [];
+      forEachSurveyElement(clone, (el: Record<string, unknown>) => {
+        if (!companyField && isManagedCompanyElement(el) && typeof el.name === "string") companyField = el.name;
+        else if (isOrgDepartmentElement(el)) departmentEls.push(el);
+      });
+      if (companyField && departmentEls.length > 0) {
+        const rows = await loadDepartments(token).then(departmentScopedRows).catch(() => []);
+        if (rows.length > 0) {
+          for (const el of departmentEls) {
+            el.scopedChoices = { scopeField: companyField, rows };
+            el.choices = resolveScopedChoices(rows, "").map((choice) => ({ value: choice.value, text: choice.text }));
+            delete el.spChoicesSource;
+            delete el.spFilteredListSource;
+          }
+        }
+      }
       setEnrichedSurveyJson(cloneAndApplyPrefilledQr(clone, effectivePrefill));
     }
 
