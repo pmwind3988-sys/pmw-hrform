@@ -130,6 +130,8 @@ import SapFormTree, { type SapFormTreeEntry } from "../sap/SapFormTree";
 import SapViewSwitch from "../sap/SapViewSwitch";
 import EmailSchedulePanel from "./EmailSchedulePanel";
 import RoutingChecksPanel from "./RoutingChecksPanel";
+import UnansweredRequestsPanel from "./UnansweredRequestsPanel";
+import { compileUnansweredRequests, type UnansweredRequest } from "../../utils/unansweredRequests";
 import RecordKeepingPanel from "./RecordKeepingPanel";
 import { compileRoutingChecks, type RoutingCheckLine } from "../../utils/routingCheckOverview";
 import {
@@ -826,6 +828,8 @@ export default function ApprovalDashboard() {
   const [showEmailSchedule, setShowEmailSchedule] = useState(false);
   const [showRoutingChecks, setShowRoutingChecks] = useState(false);
   const [showRecordKeeping, setShowRecordKeeping] = useState(false);
+  const [showUnanswered, setShowUnanswered] = useState(false);
+  const [unansweredProgress, setUnansweredProgress] = useState("");
   const [adminChecked, setAdminChecked] = useState(false);
   const [itemCurrentTypes, setItemCurrentTypes] = useState<Record<string, "approval" | "evaluation">>({});
   const formLayerConfigsRef = useRef<Record<string, LayerConfigSource>>({});
@@ -3329,6 +3333,53 @@ export default function ApprovalDashboard() {
       })))
     : [];
 
+  /** Open steps emailed 10+ days ago with no decision, for the Not answered view. */
+  const unansweredEntries = showUnanswered
+    ? compileUnansweredRequests(pendingItems.map((item) => {
+        const layer = Math.max(item.CurrentLayer || 0, item.CurrentApprovalLayer || 0);
+        return {
+          formTitle: item.Title,
+          itemId: item.Id,
+          submittedBy: item.SubmittedBy,
+          submittedAt: item.SubmittedAt,
+          isOpen: getItemStatus(item) === "pending",
+          isTest: isTestRow(item as unknown as Record<string, unknown>),
+          currentLayer: layer,
+          currentLayerStatus: String(item.layerStatuses?.[layer] ?? ""),
+          logRaw: item.WorkflowEmailLog,
+        };
+      }))
+    : [];
+
+  const findUnansweredItem = (entry: UnansweredRequest) =>
+    pendingItems.find((current) => current.Title === entry.formTitle && current.Id === entry.itemId);
+
+  const openUnansweredItem = (entry: UnansweredRequest) => {
+    const item = findUnansweredItem(entry);
+    if (!item) return;
+    setShowUnanswered(false);
+    void loadItemDetails(item);
+  };
+
+  /** Resends each picked request in turn (same step, same people, same link) and reports the tally. */
+  const handleResendUnanswered = async (entries: UnansweredRequest[]) => {
+    const targets = entries.map(findUnansweredItem).filter((item): item is PendingItem => Boolean(item));
+    let sent = 0;
+    const failed: string[] = [];
+    for (let index = 0; index < targets.length; index += 1) {
+      setUnansweredProgress(`Sending ${index + 1} of ${targets.length}`);
+      // One at a time: each re-reads the row and sends mail, and parallel runs
+      // would trip SharePoint throttling and overwrite each other's notices.
+      if (await handleForceResend(targets[index])) sent += 1;
+      else failed.push(`${targets[index].Title} #${targets[index].Id}`);
+    }
+    setUnansweredProgress("");
+    await refreshEmailColumns(targets.map((item) => ({ formTitle: item.Title, itemId: item.Id })));
+    if (targets.length > 1 || failed.length === 0) {
+      setEmailNotice(`Resent ${sent} of ${targets.length}.${failed.length ? ` Not sent: ${failed.join(", ")}.` : ""}`);
+    }
+  };
+
   /** Every automatic routing check logged on the loaded submissions, for the Routing checks view. */
   const routingCheckLines = showRoutingChecks
     ? compileRoutingChecks(pendingItems.map((item) => ({
@@ -3353,7 +3404,7 @@ export default function ApprovalDashboard() {
   };
 
   /** Re-reads the two email columns of the rows just sent, so the view shows what happened. */
-  const refreshEmailColumns = async (entries: EmailScheduleEntry[]) => {
+  const refreshEmailColumns = async (entries: Array<{ formTitle: string; itemId: number }>) => {
     if (!token) return;
     const unique = Array.from(new Map(entries.map((entry) => [`${entry.formTitle}::${entry.itemId}`, entry])).values());
     const refreshed = await Promise.all(unique.map(async (entry) => {
@@ -3406,10 +3457,21 @@ export default function ApprovalDashboard() {
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
               {isSuperuser && (
                 <Button
+                  variant={showUnanswered ? "contained" : "outlined"}
+                  size="small"
+                  aria-pressed={showUnanswered}
+                  onClick={() => { setShowEmailSchedule(false); setShowRoutingChecks(false); setShowRecordKeeping(false); setShowUnanswered((current) => !current); }}
+                  sx={{ textTransform: "none", fontWeight: 700, borderRadius: `${si.radius}px` }}
+                >
+                  {showUnanswered ? "Back to submissions" : "Not answered"}
+                </Button>
+              )}
+              {isSuperuser && (
+                <Button
                   variant={showEmailSchedule ? "contained" : "outlined"}
                   size="small"
                   aria-pressed={showEmailSchedule}
-                  onClick={() => { setShowRoutingChecks(false); setShowRecordKeeping(false); setShowEmailSchedule((current) => !current); }}
+                  onClick={() => { setShowUnanswered(false); setShowRoutingChecks(false); setShowRecordKeeping(false); setShowEmailSchedule((current) => !current); }}
                   sx={{ textTransform: "none", fontWeight: 700, borderRadius: `${si.radius}px` }}
                 >
                   {showEmailSchedule ? "Back to submissions" : "Email schedule"}
@@ -3420,7 +3482,7 @@ export default function ApprovalDashboard() {
                   variant={showRoutingChecks ? "contained" : "outlined"}
                   size="small"
                   aria-pressed={showRoutingChecks}
-                  onClick={() => { setShowEmailSchedule(false); setShowRecordKeeping(false); setShowRoutingChecks((current) => !current); }}
+                  onClick={() => { setShowUnanswered(false); setShowEmailSchedule(false); setShowRecordKeeping(false); setShowRoutingChecks((current) => !current); }}
                   sx={{ textTransform: "none", fontWeight: 700, borderRadius: `${si.radius}px` }}
                 >
                   {showRoutingChecks ? "Back to submissions" : "Routing checks"}
@@ -3431,7 +3493,7 @@ export default function ApprovalDashboard() {
                   variant={showRecordKeeping ? "contained" : "outlined"}
                   size="small"
                   aria-pressed={showRecordKeeping}
-                  onClick={() => { setShowEmailSchedule(false); setShowRoutingChecks(false); setShowRecordKeeping((current) => !current); }}
+                  onClick={() => { setShowUnanswered(false); setShowEmailSchedule(false); setShowRoutingChecks(false); setShowRecordKeeping((current) => !current); }}
                   sx={{ textTransform: "none", fontWeight: 700, borderRadius: `${si.radius}px` }}
                 >
                   {showRecordKeeping ? "Back to submissions" : "Record keeping"}
@@ -3630,12 +3692,20 @@ export default function ApprovalDashboard() {
         )}
 
         {showRecordKeeping && token && <RecordKeepingPanel token={token} />}
+        {showUnanswered && (
+          <UnansweredRequestsPanel
+            entries={unansweredEntries}
+            progress={unansweredProgress}
+            onResend={handleResendUnanswered}
+            onChangeReviewer={openUnansweredItem}
+          />
+        )}
         {showRoutingChecks && (
           <RoutingChecksPanel lines={routingCheckLines} onOpen={openRoutingCheckItem} />
         )}
 
         {/* Items + Detail Grid */}
-        <div style={{ display: showEmailSchedule || showRoutingChecks || showRecordKeeping ? "none" : "grid", gridTemplateColumns: isWide ? "260px minmax(0,1.6fr) minmax(0,1fr)" : "minmax(0,1fr)", gap: 16, flex: isWide ? 1 : undefined, minHeight: 0 }}>
+        <div style={{ display: showEmailSchedule || showRoutingChecks || showRecordKeeping || showUnanswered ? "none" : "grid", gridTemplateColumns: isWide ? "260px minmax(0,1.6fr) minmax(0,1fr)" : "minmax(0,1fr)", gap: 16, flex: isWide ? 1 : undefined, minHeight: 0 }}>
           {/* Form tree: pick a form to narrow the list, or All submissions for every form. */}
           <SapPanel label="Forms" sx={{ minHeight: 0, maxHeight: isWide ? undefined : 280 }}>
             <Box sx={{ overflow: "auto", flex: 1, minHeight: 0 }}>
