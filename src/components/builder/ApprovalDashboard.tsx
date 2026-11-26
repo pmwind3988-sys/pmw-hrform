@@ -76,6 +76,7 @@ import { getWorkflowEmailStatus, overdueDays } from "../../utils/workflowEmailLo
 import {
   getScheduledWorkflowEmail,
   isValidFutureScheduleDate,
+  rescheduleWorkflowEmail,
   setScheduledWorkflowEmail,
   updateScheduledWorkflowEmailRecipient,
 } from "../../utils/workflowEmailSchedule";
@@ -3443,6 +3444,44 @@ export default function ApprovalDashboard() {
     }
   };
 
+  /** Moves every picked email to one date and time; recipients and links stay as they are. */
+  const handleRescheduleSelectedEmails = async (entries: EmailScheduleEntry[], dueAtLocal: string) => {
+    if (!token || entries.length === 0) return;
+    if (!isValidFutureScheduleDate(dueAtLocal)) {
+      setError("Pick a date and time that is now or later.");
+      return;
+    }
+    setError("");
+    setEmailNotice("");
+    const dueAt = new Date(dueAtLocal).toISOString();
+    let moved = 0;
+    const skipped: string[] = [];
+    try {
+      // One at a time: two steps of one submission share the same column.
+      for (const entry of entries) {
+        const label = `${entry.formTitle} #${entry.itemId}`;
+        try {
+          const url = `${SP_SITE_URL}/_api/web/lists/getbytitle('${encodeURIComponent(entry.formTitle)}')/items(${entry.itemId})`;
+          const row = await spGet(token, `${url}?$select=WorkflowEmailSchedule`) as Record<string, unknown>;
+          const schedule = rescheduleWorkflowEmail(row.WorkflowEmailSchedule, entry.layer, dueAt, new Date().toISOString());
+          if (!schedule) {
+            skipped.push(`${label}: already sent`);
+            continue;
+          }
+          await spPatch(token, url, { WorkflowEmailSchedule: JSON.stringify(schedule) });
+          moved += 1;
+        } catch {
+          skipped.push(`${label}: could not be saved`);
+        }
+      }
+      const parts = [`${moved} moved to ${formatDateTime(dueAt)}`];
+      if (skipped.length) parts.push(`${skipped.length} not moved (${skipped.join("; ")})`);
+      setEmailNotice(`Scheduled emails: ${parts.join(", ")}.`);
+    } finally {
+      await refreshEmailColumns(entries);
+    }
+  };
+
   return (
     // One screen. On a wide screen the shell has no top or bottom bar, only the
     // page padding (~64px); the header, stage pills and filters above the panes
@@ -3688,6 +3727,7 @@ export default function ApprovalDashboard() {
             entries={emailScheduleEntries}
             onOpen={openScheduledEmailItem}
             onSendSelected={handleSendSelectedEmails}
+            onRescheduleSelected={handleRescheduleSelectedEmails}
           />
         )}
 

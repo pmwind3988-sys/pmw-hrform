@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   getScheduledWorkflowEmail,
   isValidFutureScheduleDate,
+  rescheduleWorkflowEmail,
   resolveEvaluationEmailDueAt,
   setScheduledWorkflowEmail,
   updateScheduledWorkflowEmailRecipient,
@@ -66,5 +67,19 @@ describe("evaluation email scheduling", () => {
       status: "scheduled",
       updatedAt: "2026-06-25T08:00:00.000Z",
     });
+  });
+});
+
+describe("rescheduleWorkflowEmail", () => {
+  const base = { layer: 2, recipient: "hod@pmw-group.com", dueAt: "2026-12-01T00:00:00.000Z", updatedAt: "x" };
+  it("moves the date and restarts a failed entry", () => {
+    const raw = JSON.stringify({ 2: { ...base, status: "failed", attempts: 5, heldForSummary: true } });
+    const moved = rescheduleWorkflowEmail(raw, 2, "2027-01-05T01:00:00.000Z", "now");
+    expect(moved?.["2"]).toMatchObject({ recipient: "hod@pmw-group.com", dueAt: "2027-01-05T01:00:00.000Z", status: "scheduled", attempts: 0 });
+    expect(moved?.["2"].heldForSummary).toBeUndefined();
+  });
+  it("leaves a sent email or a missing step alone", () => {
+    expect(rescheduleWorkflowEmail(JSON.stringify({ 2: { ...base, status: "sent" } }), 2, "2027-01-05T01:00:00.000Z", "now")).toBeNull();
+    expect(rescheduleWorkflowEmail("", 2, "2027-01-05T01:00:00.000Z", "now")).toBeNull();
   });
 });

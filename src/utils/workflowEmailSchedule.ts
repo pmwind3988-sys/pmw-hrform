@@ -96,6 +96,33 @@ export function updateScheduledWorkflowEmailRecipient(
   });
 }
 
+/**
+ * Moves one step's scheduled email to a new date and time, keeping its
+ * recipient and link. A failed or stopped entry starts again as scheduled
+ * with its attempts cleared, and a summary hold is dropped (the new date
+ * decides whether it joins a summary). Null when there is nothing to move:
+ * no entry for that step, or the email has already gone.
+ */
+export function rescheduleWorkflowEmail(
+  raw: unknown,
+  layerNumber: number,
+  dueAt: string,
+  updatedAt: string,
+): WorkflowEmailScheduleLog | null {
+  const schedule = parseScheduleLog(raw);
+  const existing = schedule[String(layerNumber)];
+  if (!existing || existing.status === "sent" || existing.status === "sending") return null;
+  const { heldForSummary: _held, ...rest } = existing;
+  void _held;
+  return setScheduledWorkflowEmail(schedule, {
+    ...rest,
+    dueAt,
+    status: "scheduled",
+    attempts: 0,
+    updatedAt,
+  });
+}
+
 export function isValidFutureScheduleDate(
   value: string,
   now = new Date(),
