@@ -73,7 +73,7 @@ function parseLog(raw: unknown): WorkflowEmailLog {
   }
 }
 
-function layerCount(form: QueueForm, selectedBranch: string): number {
+export function layerCount(form: QueueForm, selectedBranch: string): number {
   const key = selectedBranch.trim().toLowerCase();
   const branch = key
     ? form.layerConfig?.manualBranches?.find((entry) =>

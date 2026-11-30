@@ -37,6 +37,7 @@ import { standInEmailNote } from "./_utils/resolveAssignee.js";
 import { isTestRow, readTestRunRedirect, redirectTestMessage, withTestRunStandInFor } from "./_utils/testRun.js";
 import { withWorkflowRoutePrefix } from "./_utils/workflowLink.js";
 import { parseLayerConfig, type QueueForm } from "./_utils/reviewQueue.js";
+import { buildResendSummaryEmail, bundlableResendStep, groupByRecipients, type ResendStep } from "./_utils/workflowResend.js";
 import {
   buildWorkflowReminderEmail,
   recordReminder,
@@ -145,6 +146,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (!isAuthorized(req)) return res.status(401).json({ error: "Unauthorized" });
   if (req.method === "POST" && isRecord(req.body) && req.body.action === "send-selected") {
     return handleSendSelected(req, res);
+  }
+  if (req.method === "POST" && isRecord(req.body) && req.body.action === "resend-unanswered") {
+    return handleResendUnanswered(req, res);
   }
 
   const startedAt = Date.now();
@@ -463,6 +467,139 @@ async function handleSendSelected(req: ApiRequest, res: ApiResponse) {
   } catch (error) {
     logError("api:workflow-email-cron", "Send selected scheduled emails failed", error);
     return res.status(500).json({ error: "Could not send the selected emails. Please try again." });
+  }
+}
+
+/**
+ * All Submissions → Not answered → Resend, for several ticked rows. Rows whose
+ * signed-in step goes to the same people are sent as ONE email listing them
+ * all; every other row comes back in `alone` for the browser's ordinary single
+ * resend, so its behaviour (link reissue, paper steps, typed addresses) is
+ * unchanged. Each bundled row gets its own delivery log line, as a fresh send
+ * of that step, so its reminder clock and Overdue chip restart as they would
+ * after a single resend. Superuser only, like Send selected now.
+ */
+async function handleResendUnanswered(req: ApiRequest, res: ApiResponse) {
+  const spToken = sharePointTokenFrom(req.headers);
+  if (!spToken || !(await isFormBuilderSuperuser(spToken).catch(() => false))) {
+    return res.status(403).json({ error: "Only Form Builder superusers can resend requests." });
+  }
+  const body = req.body as Record<string, unknown>;
+  const requested = Array.isArray(body.items) ? body.items.filter(isRecord) : [];
+  const items = requested
+    .map((item) => ({
+      formTitle: typeof item.formTitle === "string" ? item.formTitle.trim() : "",
+      itemId: /^\d+$/.test(String(item.itemId ?? "")) ? String(item.itemId) : "",
+    }))
+    .filter((item) => item.formTitle && item.itemId);
+  if (items.length === 0) return res.status(400).json({ error: "Choose at least one request to resend." });
+  if (items.length > MAX_SELECTED) return res.status(400).json({ error: `Resend at most ${MAX_SELECTED} at a time.` });
+
+  try {
+    const token = await getGraphToken();
+    const forms = await queryAllListItems(token, "Master Form");
+    const queueForms = new Map<string, QueueForm | null>();
+    const queueFormFor = (title: string): QueueForm | null => {
+      if (!queueForms.has(title)) {
+        const form = forms.find((row) => String(row.fields.Title || "").trim() === title);
+        const slug = typeof form?.fields.Slug === "string" ? form.fields.Slug.trim() : "";
+        const layerConfig = form ? parseLayerConfig(form.fields.LayerConfig) : null;
+        queueForms.set(title, slug && layerConfig ? { title, slug, layerConfig } : null);
+      }
+      return queueForms.get(title) ?? null;
+    };
+
+    type Bundlable = ResendStep & { formTitle: string; itemId: string; fields: Record<string, unknown> };
+    const bundlable: Bundlable[] = [];
+    const alone: { formTitle: string; itemId: string }[] = [];
+    const skipped: string[] = [];
+    const routingCache = createPreSendCheckCache(token);
+
+    for (const wanted of items) {
+      const label = `${wanted.formTitle} #${wanted.itemId}`;
+      const form = queueFormFor(wanted.formTitle);
+      const row = form ? await queryListItemById(token, wanted.formTitle, wanted.itemId).catch(() => null) : null;
+      const resend = form && row ? bundlableResendStep(form, { id: wanted.itemId, fields: row.fields }) : null;
+      if (!row || !resend) { alone.push(wanted); continue; }
+      const decision = await preSendDecision(
+        token,
+        routingCache,
+        { formTitle: wanted.formTitle, itemId: wanted.itemId, layer: resend.layer, trigger: "send-now" },
+        row.fields,
+        joinEmailList(resend.recipients),
+      );
+      if (decision.action === "hold") { skipped.push(`${label}: on hold - ${decision.reason}`); continue; }
+      bundlable.push({
+        ...resend,
+        recipients: decision.recipients ?? resend.recipients,
+        formTitle: wanted.formTitle,
+        itemId: wanted.itemId,
+        fields: decision.fields ?? row.fields,
+      });
+    }
+
+    let summaries = 0;
+    let bundled = 0;
+    let failed = 0;
+    const baseUrl = getApplicationBaseUrl();
+    const directory = createApprovalDirectoryReader(token);
+    for (const group of groupByRecipients(bundlable)) {
+      if (group.length === 1) {
+        alone.push({ formTitle: group[0].formTitle, itemId: group[0].itemId });
+        continue;
+      }
+      const recipients = group[0].recipients;
+      const recipientText = joinEmailList(recipients);
+      // Greeted by name only when the email goes to one person.
+      const greetingName = recipients.length === 1
+        ? await lookupSubmitterName(directory, recipients[0]).catch(() => "")
+        : "";
+      let delivered = false;
+      try {
+        await sendGraphEmail(token, buildResendSummaryEmail({
+          recipient: recipients.length === 1 ? recipients[0] : recipients,
+          greetingName: greetingName || undefined,
+          baseUrl,
+          lines: group.map((step) => ({
+            formTitle: step.formTitle,
+            itemId: step.itemId,
+            applicantName: step.step.applicantName || resolveApplicantName(step.fields),
+            trainingTitle: resolveTrainingTitle(step.fields),
+            referenceNo: step.step.referenceNo || String(step.fields[REFERENCE_NO_FIELD] || ""),
+            daysWaiting: step.daysWaiting,
+            layerType: step.step.layerType,
+          })),
+        }));
+        delivered = true;
+        summaries++;
+        bundled += group.length;
+      } catch (error) {
+        failed += group.length;
+        logWarn("api:workflow-email-cron", "Bundled resend email failed", {
+          count: group.length,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const attemptedAt = new Date().toISOString();
+      for (const step of group) {
+        await persistWorkflowEmailAttempt(
+          token,
+          { listTitle: step.formTitle, responseItemId: step.itemId, layer: step.layer },
+          delivered
+            ? { layer: step.layer, recipient: recipientText, status: "sent", attemptedAt, via: "summary", summarySize: group.length }
+            : { layer: step.layer, recipient: recipientText, status: "failed", attemptedAt, error: "Email delivery failed", via: "summary", summarySize: group.length },
+        ).catch((error) => logWarn("api:workflow-email-cron", "Could not record a bundled resend", {
+          formTitle: step.formTitle,
+          itemId: step.itemId,
+          layer: step.layer,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        }));
+      }
+    }
+    return res.status(200).json({ ok: true, summaries, bundled, failed, alone, skipped });
+  } catch (error) {
+    logError("api:workflow-email-cron", "Bundled resend failed", error);
+    return res.status(500).json({ error: "Could not resend the selected requests. Please try again." });
   }
 }
 

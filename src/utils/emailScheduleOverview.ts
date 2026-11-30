@@ -273,3 +273,46 @@ export async function sendSelectedScheduledEmails(
     skipped: Array.isArray(json.skipped) ? json.skipped : [],
   };
 }
+
+export interface ResendUnansweredResult {
+  /** Emails sent, each listing several requests for one person. */
+  summaries: number;
+  /** Requests covered by those emails. */
+  bundled: number;
+  failed: number;
+  /** Requests to resend on their own, as before. */
+  alone: { formTitle: string; itemId: string }[];
+  skipped: string[];
+}
+
+/**
+ * Resends several unanswered requests. The server sends ONE email per person
+ * for their signed-in steps and hands back the rest, which the page resends
+ * one by one as before.
+ */
+export async function resendUnansweredBundled(
+  sharePointToken: string,
+  items: { formTitle: string; itemId: number | string }[],
+): Promise<ResendUnansweredResult> {
+  const res = await fetch("/api/workflow-email-cron", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(API_KEY ? { "X-Api-Key": API_KEY } : {}),
+      "X-SharePoint-Token": sharePointToken,
+    },
+    body: JSON.stringify({
+      action: "resend-unanswered",
+      items: items.map((item) => ({ formTitle: item.formTitle, itemId: String(item.itemId) })),
+    }),
+  });
+  const json = (await res.json().catch(() => ({}))) as Partial<ResendUnansweredResult> & { error?: string };
+  if (!res.ok) throw new Error(json.error || "Could not resend the selected requests.");
+  return {
+    summaries: json.summaries ?? 0,
+    bundled: json.bundled ?? 0,
+    failed: json.failed ?? 0,
+    alone: Array.isArray(json.alone) ? json.alone : [],
+    skipped: Array.isArray(json.skipped) ? json.skipped : [],
+  };
+}

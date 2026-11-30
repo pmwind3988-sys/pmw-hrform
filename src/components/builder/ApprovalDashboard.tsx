@@ -138,6 +138,7 @@ import { compileRoutingChecks, type RoutingCheckLine } from "../../utils/routing
 import {
   compileEmailSchedule,
   sendSelectedScheduledEmails,
+  resendUnansweredBundled,
   type EmailScheduleEntry,
 } from "../../utils/emailScheduleOverview";
 import { applyFormTypeChange } from "../../utils/submissionFilters";
@@ -3362,22 +3363,46 @@ export default function ApprovalDashboard() {
     void loadItemDetails(item);
   };
 
-  /** Resends each picked request in turn (same step, same people, same link) and reports the tally. */
+  /**
+   * Resends the picked requests. Several going to the same person go as ONE
+   * email listing them all (the server decides, for signed-in steps); the rest
+   * are resent one at a time as before (same step, same people, same link).
+   */
   const handleResendUnanswered = async (entries: UnansweredRequest[]) => {
     const targets = entries.map(findUnansweredItem).filter((item): item is PendingItem => Boolean(item));
     let sent = 0;
+    let summaries = 0;
     const failed: string[] = [];
-    for (let index = 0; index < targets.length; index += 1) {
-      setUnansweredProgress(`Sending ${index + 1} of ${targets.length}`);
+    const notes: string[] = [];
+    let singles = targets;
+    if (targets.length > 1 && token) {
+      setUnansweredProgress("Grouping requests by reviewer");
+      try {
+        const result = await resendUnansweredBundled(token, targets.map((item) => ({ formTitle: item.Title, itemId: item.Id })));
+        const aloneKeys = new Set(result.alone.map((entry) => `${entry.formTitle}#${entry.itemId}`));
+        singles = targets.filter((item) => aloneKeys.has(`${item.Title}#${item.Id}`));
+        sent += result.bundled;
+        summaries = result.summaries;
+        if (result.failed) failed.push(`${result.failed} in a combined email`);
+        notes.push(...result.skipped);
+      } catch (e) {
+        // The server step failed before sending anything it reports; fall back
+        // to one email each rather than resend nothing.
+        notes.push(`Could not combine emails (${(e as Error).message}); sent one each instead.`);
+      }
+    }
+    for (let index = 0; index < singles.length; index += 1) {
+      setUnansweredProgress(`Sending ${index + 1} of ${singles.length}`);
       // One at a time: each re-reads the row and sends mail, and parallel runs
       // would trip SharePoint throttling and overwrite each other's notices.
-      if (await handleForceResend(targets[index])) sent += 1;
-      else failed.push(`${targets[index].Title} #${targets[index].Id}`);
+      if (await handleForceResend(singles[index])) sent += 1;
+      else failed.push(`${singles[index].Title} #${singles[index].Id}`);
     }
     setUnansweredProgress("");
     await refreshEmailColumns(targets.map((item) => ({ formTitle: item.Title, itemId: item.Id })));
     if (targets.length > 1 || failed.length === 0) {
-      setEmailNotice(`Resent ${sent} of ${targets.length}.${failed.length ? ` Not sent: ${failed.join(", ")}.` : ""}`);
+      const combined = summaries ? ` ${summaries} combined email${summaries === 1 ? "" : "s"} for reviewers with several.` : "";
+      setEmailNotice(`Resent ${sent} of ${targets.length}.${combined}${failed.length ? ` Not sent: ${failed.join(", ")}.` : ""}${notes.length ? ` ${notes.join(" ")}` : ""}`);
     }
   };
 
