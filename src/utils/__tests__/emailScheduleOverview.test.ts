@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { compileEmailSchedule, emailScheduleLabel, isUpcoming, type EmailScheduleRow } from "../emailScheduleOverview";
+import {
+  compileEmailSchedule,
+  emailScheduleGroupLabel,
+  emailScheduleLabel,
+  groupEmailSchedule,
+  isUpcoming,
+  sendingRunAt,
+  type EmailScheduleRow,
+} from "../emailScheduleOverview";
 
 const NOW = new Date("2026-10-15T06:00:00.000Z"); // next run: 2026-10-16T00:00Z
 
@@ -139,5 +147,60 @@ describe("isUpcoming", () => {
     ], NOW);
     const upcoming = Object.fromEntries(entries.map((e) => [e.itemId, isUpcoming(e, NOW)]));
     expect(upcoming).toEqual({ 1: true, 2: true, 3: true, 4: false, 5: false });
+  });
+});
+
+describe("groupEmailSchedule", () => {
+  it("folds one person's next-run summary into one line, placed where its first request stood", () => {
+    const entries = compileEmailSchedule([
+      row(1, {}),
+      row(2, {}),
+      row(3, {}),
+      row(4, { recipient: "other@pmw-group.com" }),
+    ], NOW);
+    const lines = groupEmailSchedule(entries, NOW);
+    expect(lines).toHaveLength(2);
+    const group = lines.find((line) => line.kind === "group");
+    expect(group?.kind === "group" && group.group.entries.map((e) => e.itemId)).toEqual([1, 2, 3]);
+    expect(group?.kind === "group" && emailScheduleGroupLabel(group.group)).toBe("1 summary · 3 requests");
+    expect(group?.kind === "group" && group.group.at).toBe("2026-10-16T00:00:00.000Z");
+    expect(lines.find((line) => line.kind === "single")?.kind === "single").toBe(true);
+  });
+
+  it("groups later emails that the same run sends to the same person, and only those", () => {
+    const entries = compileEmailSchedule([
+      row(1, { dueAt: "2027-01-10T00:00:00.000Z" }),
+      row(2, { dueAt: "2027-01-09T05:00:00.000Z" }),
+      row(3, { dueAt: "2027-01-11T00:00:00.000Z" }),
+      row(4, { dueAt: "2027-01-10T00:00:00.000Z", reviewLink: "https://pmw-hrform.vercel.app/eval/tok?item=4&k=x" }),
+      row(5, { dueAt: "2027-01-10T00:00:00.000Z" }, { isTest: true }),
+    ], NOW);
+    const lines = groupEmailSchedule(entries, NOW);
+    const groups = lines.filter((line) => line.kind === "group");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].kind === "group" && groups[0].group.entries.map((e) => e.itemId).sort()).toEqual([1, 2]);
+    expect(lines.filter((line) => line.kind === "single")).toHaveLength(3);
+  });
+
+  it("groups a sent summary by person and minute, never failed or lone emails", () => {
+    const sent = (itemId: number, sentAt: string) => row(itemId, { status: "sent" }, {
+      logRaw: JSON.stringify({ 2: { status: "sent", recipient: "hod@pmw-group.com", attempts: 1, lastAttemptAt: sentAt, sentAt, via: "summary", summarySize: 2 } }),
+    });
+    const entries = compileEmailSchedule([
+      sent(1, "2026-10-14T00:00:01.000Z"),
+      sent(2, "2026-10-14T00:00:09.000Z"),
+      sent(3, "2026-10-13T00:00:01.000Z"),
+      row(4, { status: "failed" }),
+      row(5, { status: "failed" }),
+    ], NOW);
+    const groups = groupEmailSchedule(entries, NOW).filter((line) => line.kind === "group");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].kind === "group" && emailScheduleGroupLabel(groups[0].group)).toBe("Sent as 1 summary · 2 requests");
+  });
+
+  it("finds the run that sends an email", () => {
+    expect(sendingRunAt("2027-01-10T00:00:00.000Z")?.toISOString()).toBe("2027-01-10T00:00:00.000Z");
+    expect(sendingRunAt("2027-01-10T00:00:01.000Z")?.toISOString()).toBe("2027-01-11T00:00:00.000Z");
+    expect(sendingRunAt("nonsense")).toBeNull();
   });
 });

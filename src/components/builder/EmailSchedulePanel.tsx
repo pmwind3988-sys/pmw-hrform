@@ -1,17 +1,43 @@
 import { useState } from "react";
 import { Box, Button, Checkbox, Chip, FormControl, InputLabel, MenuItem, Select, TextField, Typography } from "@mui/material";
-import { EventOutlined as ScheduleIcon, SendOutlined as SendIcon } from "@mui/icons-material";
+import {
+  ChevronRight as ChevronIcon,
+  EventOutlined as ScheduleIcon,
+  SendOutlined as SendIcon,
+} from "@mui/icons-material";
 
 import SapPanel, { SapPanelTitle } from "../sap/SapPanel";
 import SapGrid, { type SapColumn } from "../sap/SapGrid";
 import { editorial, si, siType } from "../../theme/editorial";
 import {
+  emailScheduleChildLabel,
+  emailScheduleGroupLabel,
   emailScheduleLabel,
+  groupEmailSchedule,
   isUpcoming,
   nextDigestRunAt,
   type EmailScheduleEntry,
+  type EmailScheduleGroup,
 } from "../../utils/emailScheduleOverview";
 import { emailWhenText, formatWhen, STATE_TONE } from "./emailScheduleDisplay";
+
+/** A line of the grid: one email on its own, a summary, or a request shown inside an open summary. */
+type GridRow =
+  | { kind: "entry"; entry: EmailScheduleEntry; child: boolean }
+  | { kind: "group"; group: EmailScheduleGroup; open: boolean };
+
+function groupWhenText(group: EmailScheduleGroup): string {
+  if (group.kind === "sent") return `Sent ${formatWhen(group.at)}`;
+  if (group.kind === "next") return `Next run · ${formatWhen(group.at)}`;
+  return formatWhen(group.at);
+}
+
+/** "Training Evaluation Form × 5", or each form's count when they differ. */
+function groupFormsText(group: EmailScheduleGroup): string {
+  const counts = new Map<string, number>();
+  for (const entry of group.entries) counts.set(entry.formTitle, (counts.get(entry.formTitle) ?? 0) + 1);
+  return [...counts].map(([title, count]) => `${title} × ${count}`).join(", ");
+}
 
 type ViewFilter = "upcoming" | "attention" | "next" | "later" | "sent" | "all";
 
@@ -46,6 +72,10 @@ const VIEW_LABELS: Record<ViewFilter, string> = {
  * way the morning run would group them. "Reschedule selected" moves every
  * picked email to one date and time, keeping each one's recipient and link.
  * The header box picks every pickable row in the current view.
+ *
+ * Requests that reach one person as one email at one time (the next run's
+ * summary, a later run's, or one already sent) show as a single row; clicking
+ * it lists the requests inside. Its box picks all of them.
  */
 export default function EmailSchedulePanel({
   entries,
@@ -64,6 +94,7 @@ export default function EmailSchedulePanel({
   const [sending, setSending] = useState(false);
   const [confirming, setConfirming] = useState<"send" | "reschedule" | null>(null);
   const [rescheduleAt, setRescheduleAt] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   const matching = entries.filter(VIEW_MATCHES[view]);
   // Upcoming reads as a calendar: the next run first, then each later date in turn.
@@ -71,6 +102,21 @@ export default function EmailSchedulePanel({
     ? [...matching].sort((a, b) => Number(a.state === "later") - Number(b.state === "later")
       || (a.state === "later" ? String(a.dueAt).localeCompare(String(b.dueAt)) : 0))
     : matching;
+  const lines = groupEmailSchedule(rows);
+  const gridRows: GridRow[] = lines.flatMap((line): GridRow[] => {
+    if (line.kind === "single") return [{ kind: "entry", entry: line.entry, child: false }];
+    const open = expanded.has(line.group.key);
+    return [
+      { kind: "group", group: line.group, open },
+      ...(open ? line.group.entries.map((entry): GridRow => ({ kind: "entry", entry, child: true })) : []),
+    ];
+  });
+  const toggleGroup = (group: EmailScheduleGroup) => setExpanded((previous) => {
+    const next = new Set(previous);
+    if (next.has(group.key)) next.delete(group.key);
+    else next.add(group.key);
+    return next;
+  });
   const pickedEntries = entries.filter((entry) => picked.has(entry.key) && entry.selectable);
   const counts = (filter: ViewFilter) => entries.filter(VIEW_MATCHES[filter]).length;
   const pickableRows = rows.filter((entry) => entry.selectable);
@@ -94,6 +140,17 @@ export default function EmailSchedulePanel({
     return next;
   });
 
+  const toggleGroupPick = (group: EmailScheduleGroup) => setPicked((previous) => {
+    const next = new Set(previous);
+    const pickable = group.entries.filter((entry) => entry.selectable);
+    const all = pickable.length > 0 && pickable.every((entry) => next.has(entry.key));
+    for (const entry of pickable) {
+      if (all) next.delete(entry.key);
+      else next.add(entry.key);
+    }
+    return next;
+  });
+
   const run = async () => {
     setSending(true);
     try {
@@ -106,7 +163,8 @@ export default function EmailSchedulePanel({
     }
   };
 
-  const columns: SapColumn<EmailScheduleEntry>[] = [
+  const chipSx = { height: 22, ...siType.subtext, fontWeight: 600 } as const;
+  const columns: SapColumn<GridRow>[] = [
     {
       key: "pick",
       header: (
@@ -122,54 +180,124 @@ export default function EmailSchedulePanel({
         />
       ),
       width: 44,
-      render: (entry) => (
-        <Checkbox
-          size="small"
-          checked={picked.has(entry.key)}
-          disabled={!entry.selectable || sending}
-          onChange={() => toggle(entry)}
-          onClick={(event) => event.stopPropagation()}
-          slotProps={{ input: { "aria-label": `Select ${entry.formTitle} #${entry.itemId}` } }}
-          sx={{ p: 0.5 }}
-        />
-      ),
+      render: (row) => {
+        if (row.kind === "group") {
+          const pickable = row.group.entries.filter((entry) => entry.selectable);
+          const count = pickable.filter((entry) => picked.has(entry.key)).length;
+          return (
+            <Checkbox
+              size="small"
+              checked={pickable.length > 0 && count === pickable.length}
+              indeterminate={count > 0 && count < pickable.length}
+              disabled={pickable.length === 0 || sending}
+              onChange={() => toggleGroupPick(row.group)}
+              onClick={(event) => event.stopPropagation()}
+              slotProps={{ input: { "aria-label": `Select all ${row.group.entries.length} requests to ${row.group.recipient}` } }}
+              sx={{ p: 0.5 }}
+            />
+          );
+        }
+        const { entry } = row;
+        return (
+          <Checkbox
+            size="small"
+            checked={picked.has(entry.key)}
+            disabled={!entry.selectable || sending}
+            onChange={() => toggle(entry)}
+            onClick={(event) => event.stopPropagation()}
+            slotProps={{ input: { "aria-label": `Select ${entry.formTitle} #${entry.itemId}` } }}
+            sx={{ p: 0.5 }}
+          />
+        );
+      },
     },
     {
       key: "state",
       header: "Status",
       nowrap: true,
-      render: (entry) => (
-        <Chip
-          size="small"
-          label={emailScheduleLabel(entry)}
-          sx={{ height: 22, ...siType.subtext, fontWeight: 600, backgroundColor: STATE_TONE[entry.state].bg, color: STATE_TONE[entry.state].fg }}
-        />
-      ),
+      render: (row) => {
+        if (row.kind === "group") {
+          const tone = STATE_TONE[row.group.entries[0].state];
+          return (
+            <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+              <ChevronIcon
+                aria-hidden
+                sx={{ fontSize: 18, color: editorial.muted, transition: "transform .15s", transform: row.open ? "rotate(90deg)" : "none" }}
+              />
+              <Chip size="small" label={emailScheduleGroupLabel(row.group)} sx={{ ...chipSx, backgroundColor: tone.bg, color: tone.fg }} />
+            </Box>
+          );
+        }
+        const { entry } = row;
+        if (row.child) {
+          return (
+            <Box component="span" sx={{ pl: 3, color: editorial.muted, ...siType.subtext }}>
+              {emailScheduleChildLabel(entry)}
+            </Box>
+          );
+        }
+        return (
+          <Chip
+            size="small"
+            label={emailScheduleLabel(entry)}
+            sx={{ ...chipSx, backgroundColor: STATE_TONE[entry.state].bg, color: STATE_TONE[entry.state].fg }}
+          />
+        );
+      },
     },
-    { key: "to", header: "To", maxWidth: 240, render: (entry) => entry.recipient || "—" },
+    {
+      key: "to",
+      header: "To",
+      maxWidth: 240,
+      render: (row) => row.kind === "group"
+        ? row.group.recipient || "—"
+        : <Box component="span" sx={row.child ? { color: editorial.muted } : undefined}>{row.entry.recipient || "—"}</Box>,
+    },
     {
       key: "what",
       header: "Submission",
       maxWidth: 260,
-      render: (entry) => (
-        <Box component="span">
-          <Box component="span" sx={{ fontWeight: 600, color: editorial.navy }}>{entry.formTitle} #{entry.itemId}</Box>
-          <Box component="span" sx={{ color: editorial.muted }}> · step {entry.layer}</Box>
-        </Box>
-      ),
+      render: (row) => {
+        if (row.kind === "group") {
+          return (
+            <Box component="span">
+              <Box component="span" sx={{ fontWeight: 600, color: editorial.ink }}>{groupFormsText(row.group)}</Box>
+              <Box component="span" sx={{ color: editorial.muted }}> · in one email</Box>
+            </Box>
+          );
+        }
+        const { entry } = row;
+        return (
+          <Box component="span">
+            <Box component="span" sx={{ fontWeight: 600, color: editorial.navy }}>{entry.formTitle} #{entry.itemId}</Box>
+            <Box component="span" sx={{ color: editorial.muted }}> · step {entry.layer}</Box>
+          </Box>
+        );
+      },
     },
     {
       key: "when",
       header: "When",
       nowrap: true,
-      render: emailWhenText,
+      render: (row) => row.kind === "group"
+        ? groupWhenText(row.group)
+        : <Box component="span" sx={row.child ? { color: editorial.muted } : undefined}>{emailWhenText(row.entry)}</Box>,
     },
     {
       key: "open",
       header: "",
       nowrap: true,
-      render: (entry) => (
-        <Button size="small" onClick={(event) => { event.stopPropagation(); onOpen(entry); }} sx={{ textTransform: "none", fontWeight: 700, minWidth: 0 }}>
+      render: (row) => row.kind === "group" ? (
+        <Button
+          size="small"
+          aria-expanded={row.open}
+          onClick={(event) => { event.stopPropagation(); toggleGroup(row.group); }}
+          sx={{ textTransform: "none", fontWeight: 700, minWidth: 0 }}
+        >
+          {row.open ? "Hide" : `Show ${row.group.entries.length}`}
+        </Button>
+      ) : (
+        <Button size="small" onClick={(event) => { event.stopPropagation(); onOpen(row.entry); }} sx={{ textTransform: "none", fontWeight: 700, minWidth: 0 }}>
           Open
         </Button>
       ),
@@ -260,7 +388,7 @@ export default function EmailSchedulePanel({
       }
       status={
         <span>
-          Picked emails for the same person go as one summary; the rest go on their own. Reschedule moves every picked email to the date and time you choose (your local time). To send one alone, resend, or change who it goes to, open the submission.
+          A summary row stands for one email carrying several requests; click it to see them. Picked emails for the same person go as one summary; the rest go on their own. Reschedule moves every picked email to the date and time you choose (your local time). To send one alone, resend, or change who it goes to, open the submission.
         </span>
       }
     >
@@ -268,9 +396,12 @@ export default function EmailSchedulePanel({
         <SapGrid
           label="Email schedule"
           columns={columns}
-          rows={rows}
-          getKey={(entry) => entry.key}
-          onOpen={onOpen}
+          rows={gridRows}
+          getKey={(row) => row.kind === "group" ? row.group.key : `${row.child ? "in::" : ""}${row.entry.key}`}
+          onSelect={(row) => { if (row.kind === "group") toggleGroup(row.group); }}
+          onOpen={(row) => { if (row.kind === "entry") onOpen(row.entry); }}
+          pageResetKey={`${view}:${lines.length}:${lines[0] ? (lines[0].kind === "group" ? lines[0].group.key : lines[0].entry.key) : ""}`}
+          getRowSx={(row) => row.kind === "entry" && row.child ? { backgroundColor: editorial.skySoft } : undefined}
           emptyText={view === "attention" ? "Nothing has failed." : "Nothing here among the loaded submissions."}
           minWidth={900}
           pageSize={25}

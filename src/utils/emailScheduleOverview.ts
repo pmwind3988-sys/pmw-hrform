@@ -69,6 +69,8 @@ export interface EmailScheduleEntry {
   attempts: number;
   /** Can be picked for "Send selected now". */
   selectable: boolean;
+  /** A signed-in, non-test link: goes inside a summary when its person has others due at the same run. */
+  bundles?: boolean;
 }
 
 export function isSignedInReviewLink(link: unknown): boolean {
@@ -178,14 +180,14 @@ export function compileEmailSchedule(rows: EmailScheduleRow[], now = new Date())
         entries.push({ ...base, state: "failed", selectable: true });
         continue;
       }
+      const bundles = !row.isTest && isSignedInReviewLink(scheduled.reviewLink) && !!base.recipientKey;
       if (Number.isFinite(due) && due > runAt) {
-        entries.push({ ...base, state: "later", selectable: true });
+        entries.push({ ...base, state: "later", selectable: true, bundles });
         continue;
       }
       // Due by the next run. Whether it goes alone is settled once everything
       // due then is known, below.
-      const bundles = !row.isTest && isSignedInReviewLink(scheduled.reviewLink) && !!base.recipientKey;
-      entries.push({ ...base, state: bundles ? "next-summary" : "next-alone", selectable: true });
+      entries.push({ ...base, state: bundles ? "next-summary" : "next-alone", selectable: true, bundles });
     }
   }
 
@@ -232,6 +234,97 @@ export function emailScheduleLabel(entry: EmailScheduleEntry): string {
     case "sent-alone":
       return "Sent on its own";
   }
+}
+
+/**
+ * The daily run that sends an email due at `dueAt`: that instant when it is
+ * exactly a run (00:00 UTC), otherwise the next one.
+ */
+export function sendingRunAt(dueAt: string): Date | null {
+  const due = Date.parse(dueAt);
+  if (!Number.isFinite(due)) return null;
+  const date = new Date(due);
+  const midnight = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+  return new Date(midnight === due ? midnight : midnight + 24 * 60 * 60 * 1000);
+}
+
+/** Several requests that reach one person as one email at one time. */
+export interface EmailScheduleGroup {
+  key: string;
+  kind: "next" | "later" | "sent";
+  recipient: string;
+  /** When the email goes (or went). */
+  at: string;
+  entries: EmailScheduleEntry[];
+}
+
+export type EmailScheduleLine =
+  | { kind: "single"; entry: EmailScheduleEntry }
+  | { kind: "group"; group: EmailScheduleGroup };
+
+function groupSlot(entry: EmailScheduleEntry, now: Date): { slot: string; kind: EmailScheduleGroup["kind"]; at: string } | null {
+  if (!entry.recipientKey) return null;
+  if (entry.state === "next-summary") {
+    return { slot: "next", kind: "next", at: nextDigestRunAt(now).toISOString() };
+  }
+  if (entry.state === "later" && entry.bundles) {
+    const run = sendingRunAt(entry.dueAt);
+    return run ? { slot: `later|${run.toISOString()}`, kind: "later", at: run.toISOString() } : null;
+  }
+  if (entry.state === "sent-summary" && entry.sentAt) {
+    // A summary's rows are logged one after another: the same minute is the same email.
+    return { slot: `sent|${entry.sentAt.slice(0, 16)}`, kind: "sent", at: entry.sentAt };
+  }
+  return null;
+}
+
+/**
+ * Folds the schedule into what each person actually receives: requests that go
+ * to the same people in one email at one time become one group, placed where
+ * its first request stood. Everything else stays a line of its own. Grouping
+ * follows the daily run's rule (signed-in, non-test, same addresses, same run);
+ * failed, stopped, held and lone emails are never grouped.
+ */
+export function groupEmailSchedule(entries: EmailScheduleEntry[], now = new Date()): EmailScheduleLine[] {
+  const groups = new Map<string, EmailScheduleGroup>();
+  const order: (EmailScheduleEntry | string)[] = [];
+  for (const entry of entries) {
+    const slot = groupSlot(entry, now);
+    if (!slot) {
+      order.push(entry);
+      continue;
+    }
+    const key = `${slot.slot}|${entry.recipientKey}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.entries.push(entry);
+      continue;
+    }
+    groups.set(key, { key: `group::${key}`, kind: slot.kind, recipient: entry.recipient, at: slot.at, entries: [entry] });
+    order.push(key);
+  }
+  return order.flatMap((item): EmailScheduleLine[] => {
+    if (typeof item !== "string") return [{ kind: "single", entry: item }];
+    const group = groups.get(item);
+    if (!group) return [];
+    return group.entries.length >= 2
+      ? [{ kind: "group", group }]
+      : group.entries.map((entry) => ({ kind: "single" as const, entry }));
+  });
+}
+
+/** The Status chip of a group row. */
+export function emailScheduleGroupLabel(group: EmailScheduleGroup): string {
+  const count = group.entries.length;
+  return group.kind === "sent"
+    ? `Sent as 1 summary · ${count} requests`
+    : `1 summary · ${count} requests`;
+}
+
+/** The Status chip of a request shown inside its group. */
+export function emailScheduleChildLabel(entry: EmailScheduleEntry): string {
+  if (entry.state === "sent-summary") return "Sent in this summary";
+  return entry.held ? "Held for this summary" : "In this summary";
 }
 
 const API_KEY = import.meta.env.VITE_API_SECRET_KEY || "";

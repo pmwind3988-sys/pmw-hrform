@@ -1,4 +1,4 @@
-import { Box, ButtonBase, useMediaQuery, useTheme } from "@mui/material";
+import { Box, ButtonBase, useMediaQuery, useTheme, type SxProps, type Theme } from "@mui/material";
 import { FirstPage, LastPage, NavigateBefore, NavigateNext } from "@mui/icons-material";
 import { useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { editorial } from "../../theme/editorial";
@@ -35,6 +35,14 @@ interface SapGridProps<T> {
    * them; when left out, every row is drawn.
    */
   pageSize?: number;
+  /**
+   * The grid goes back to page 1 when this changes. Defaults to the row count
+   * and first key; pass your own when rows are added in place (an expanded
+   * group) and the page should stay put.
+   */
+  pageResetKey?: string;
+  /** Extra styling per row, such as an indented child row. */
+  getRowSx?: (row: T) => SxProps<Theme> | undefined;
 }
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
@@ -57,12 +65,14 @@ export default function SapGrid<T>({
   emptyText = "Nothing to show.",
   minWidth = 760,
   pageSize,
+  pageResetKey,
+  getRowSx,
 }: SapGridProps<T>) {
   const [page, setPage] = useState(0);
   const [size, setSize] = useState(pageSize ?? 0);
   // Back to page 1 whenever the rows themselves change (another form, another
   // status tab), so a filter never lands someone on an empty page 5.
-  const signature = `${rows.length}:${rows.length > 0 ? getKey(rows[0]) : ""}`;
+  const signature = pageResetKey ?? `${rows.length}:${rows.length > 0 ? getKey(rows[0]) : ""}`;
   const [seenSignature, setSeenSignature] = useState(signature);
   if (signature !== seenSignature) {
     setSeenSignature(signature);
@@ -163,13 +173,13 @@ export default function SapGrid<T>({
                   onClick={onSelect ? () => onSelect(row) : undefined}
                   onDoubleClick={onOpen ? () => onOpen(row) : undefined}
                   onKeyDown={interactive ? (event: KeyboardEvent<HTMLTableRowElement>) => handleKeyDown(event, row) : undefined}
-                  sx={{
+                  sx={[{
                     cursor: interactive ? "pointer" : undefined,
                     backgroundColor: selected ? sap.selected : index % 2 ? sap.zebra : editorial.panel,
                     boxShadow: selected ? `inset 3px 0 0 ${editorial.navy}` : undefined,
                     "&:hover": interactive && !selected ? { backgroundColor: editorial.skySoft } : undefined,
                     "&:focus-visible": { outline: `2px solid ${editorial.navy}`, outlineOffset: -2 },
-                  }}
+                  }, ...(getRowSx?.(row) ? [getRowSx(row)] : [])] as SxProps<Theme>}
                 >
                   {visibleColumns.map((column) => (
                     <Box
