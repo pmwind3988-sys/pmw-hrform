@@ -13,7 +13,7 @@
  * redirected to its tester, so it is never bundled with real work.
  */
 import { parseValidEmailList } from "./layerRecipients.js";
-import { FOLLOW_UP_FLAG_NOTE, renderWorkflowEmail, WORKFLOW_EMAIL_STATUS } from "./workflowEmailTemplate.js";
+import { FOLLOW_UP_FLAG_NOTE, renderWorkflowEmail, WORKFLOW_EMAIL_HEROES } from "./workflowEmailTemplate.js";
 import type { WorkflowEmailMessage, WorkflowEmailScheduleEntry } from "./workflowEmail.js";
 
 /** The page the summary opens. Signed-in, and lists only the reader's own work. */
@@ -110,7 +110,7 @@ export function buildWorkflowDigestEmail(params: {
     body: renderWorkflowEmail({
       preheader: `${noun} are waiting for you in the PMW HR Portal. Do them all in one sitting.`,
       eyebrow: "Your daily summary",
-      status: WORKFLOW_EMAIL_STATUS.actionRequired,
+      hero: WORKFLOW_EMAIL_HEROES.dailySummary,
       heading: `${noun} waiting for you`,
       intro: "Instead of one email per submission, here is everything that is now due for you. "
         + "Open the Waiting for me page and work through them one after another. "

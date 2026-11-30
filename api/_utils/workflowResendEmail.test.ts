@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { formatEmailDate, renderActionRequestEmail } from "./workflowEmailTemplate.js";
 import { buildResendSummaryEmail } from "./workflowResend.js";
+import { buildWorkflowDigestEmail } from "./workflowDigest.js";
 
 const request = {
   formTitle: "Training Evaluation Form",
@@ -65,5 +66,22 @@ describe("the combined resend email", () => {
     });
     expect(message.body).toContain("/email/hero-resend-summary.png");
     expect(message.body).toContain("Resend · Reminder");
+  });
+});
+
+describe("the daily summary email", () => {
+  it("wears the today sticker banner", () => {
+    const entry = { layer: 2, recipient: "hod@pmw-group.com", dueAt: "", status: "scheduled" as const, updatedAt: "", layerType: "evaluation" as const, totalLayers: 2, reviewLink: "/eval/te/1/2", submittedBy: "a@pmw-group.com" };
+    const message = buildWorkflowDigestEmail({
+      recipient: "hod@pmw-group.com",
+      baseUrl: "https://pmw-hrform.vercel.app",
+      candidates: [
+        { formTitle: "Training Evaluation", itemId: "1", entry, referenceNo: "", applicantName: "Nur Aisyah" },
+        { formTitle: "Training Evaluation", itemId: "2", entry, referenceNo: "", applicantName: "Lim Wei Jie" },
+      ],
+    });
+    expect(message.body).toContain("/email/hero-daily-summary.png");
+    expect(message.body).toContain("Your daily summary");
+    expect(message.body).not.toContain("status-action-required.png");
   });
 });

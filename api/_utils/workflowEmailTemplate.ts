@@ -75,6 +75,7 @@ export interface WorkflowEmailHero {
 export const WORKFLOW_EMAIL_HEROES = {
   resend: { picture: "hero-resend.png", alt: "Resent reminder" },
   resendSummary: { picture: "hero-resend-summary.png", alt: "Resent reminder, all in one email" },
+  dailySummary: { picture: "hero-daily-summary.png", alt: "Today's requests, all in one email" },
 } as const;
 
 export interface WorkflowEmailGuide {
