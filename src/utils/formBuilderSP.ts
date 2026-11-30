@@ -2752,6 +2752,8 @@ export async function sendSpEmail(_token: string, { to, subject, body, attachmen
 // ── Approval Notification Triggers ─────────────────────────────────────────
 
 interface ApprovalNotificationParams {
+  /** The same request sent again (Not answered, Send now or resend): the short sticker email. */
+  resend?: { firstSentAt?: string; daysWaiting?: number };
   formTitle: string;
   submittedBy: string;
   responseItemId: number;
@@ -2964,7 +2966,7 @@ export async function triggerApprovalNotification(
   token: string,
   params: ApprovalNotificationParams
 ): Promise<{ held?: WorkflowEmailHold }> {
-  const { formTitle, submittedBy, responseItemId, layer, totalLayers, action = 'submit', nextApproverEmail, nextRecipients, nextLayerType = 'approval', nextLayerNumber, reviewLink, pdfUrl, responseListTitle = formTitle, throwOnEmailError = false, nextEmailSchedule, scheduleAnchor, attachments, testRun, rejectionReason, decidedBy } = params;
+  const { formTitle, submittedBy, responseItemId, layer, totalLayers, action = 'submit', nextApproverEmail, nextRecipients, nextLayerType = 'approval', nextLayerNumber, reviewLink, pdfUrl, responseListTitle = formTitle, throwOnEmailError = false, nextEmailSchedule, scheduleAnchor, attachments, testRun, rejectionReason, decidedBy, resend } = params;
   // One address stays a plain string so existing single-assignee mail is byte
   // for byte unchanged; only fan-out layers become an array.
   const deliveryList = (primary: string): string | string[] => {
@@ -3102,7 +3104,7 @@ export async function triggerApprovalNotification(
         const held = await sendSpEmail(token, {
           testRun,
           to: submitRecipients,
-          subject: subjectFor('Action Required'),
+          subject: subjectFor(resend ? 'Resend & reminder' : 'Action Required'),
           followUp: true,
           workflow: {
             listTitle: responseListTitle,
@@ -3118,6 +3120,7 @@ export async function triggerApprovalNotification(
             layerType: nextLayerType,
             reviewLink: submitLink,
             referenceNo,
+            ...(resend ? { resend } : {}),
             applicantName,
             standInNote: submitStandInNote,
             trainingTitle,

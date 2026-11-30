@@ -17,7 +17,7 @@ import { queueEntryForViewer, type QueueForm, type ReviewQueueEntry } from "./re
 import { isTestRow } from "./testRun.js";
 import { digestRecipientKey, REVIEW_QUEUE_PATH } from "./workflowDigest.js";
 import type { WorkflowEmailLog, WorkflowEmailMessage } from "./workflowEmail.js";
-import { FOLLOW_UP_FLAG_NOTE, renderWorkflowEmail, WORKFLOW_EMAIL_STATUS } from "./workflowEmailTemplate.js";
+import { FOLLOW_UP_FLAG_NOTE, renderWorkflowEmail, WORKFLOW_EMAIL_HEROES } from "./workflowEmailTemplate.js";
 import { calendarDaysBetween, layerCount } from "./workflowReminder.js";
 
 /** Lines printed in one resend email; the Waiting for me page holds the rest. */
@@ -140,7 +140,7 @@ export function buildResendSummaryEmail(params: {
     body: renderWorkflowEmail({
       preheader: `${noun} are still waiting for your ${waitingFor}. Finish them in one go.`,
       eyebrow: "Resend · Reminder",
-      status: WORKFLOW_EMAIL_STATUS.actionRequired,
+      hero: WORKFLOW_EMAIL_HEROES.resendSummary,
       heading: `You have ${noun} still to finish`,
       greetingName: params.greetingName,
       intro: `These are still waiting for your ${waitingFor}. We have put them in one email so you can finish them in one go, about 3 minutes each.`,

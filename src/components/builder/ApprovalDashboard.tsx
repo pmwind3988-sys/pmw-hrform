@@ -72,7 +72,7 @@ import { forEachSurveyElement } from "../../utils/surveyWalk";
 import { createApprovalDirectoryReader, loadApprovalDirectory } from "../../utils/approvalDirectory";
 import { isPersonEmail } from "../../utils/directoryHarvest";
 import { resolveEvaluationSubmitterRouting } from "../../utils/evaluationSubmitterRouting";
-import { getWorkflowEmailStatus, overdueDays } from "../../utils/workflowEmailLog";
+import { calendarDaysBetween, getWorkflowEmailStatus, overdueDays } from "../../utils/workflowEmailLog";
 import {
   getScheduledWorkflowEmail,
   isValidFutureScheduleDate,
@@ -2241,7 +2241,16 @@ export default function ApprovalDashboard() {
         }
       }
 
+      // The same request going again to the same people reads as a resend;
+      // a first send, or a typed new address, stays the ordinary request.
+      const earlierSend = manualRecipient ? undefined : getWorkflowEmailStatus(rawItem.WorkflowEmailLog, currentLayerNumber);
+      const firstSentAt = earlierSend?.status === "sent" ? earlierSend.sentAt || earlierSend.lastAttemptAt : "";
+      const resend = firstSentAt
+        ? { firstSentAt, daysWaiting: Math.max(0, calendarDaysBetween(new Date(firstSentAt), new Date())) }
+        : undefined;
+
       const notification = await triggerApprovalNotification(token, {
+        ...(resend ? { resend } : {}),
         formTitle: item.Title,
         submittedBy: item.SubmittedBy,
         responseItemId: item.Id,

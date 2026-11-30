@@ -58,7 +58,24 @@ export interface WorkflowEmailTemplateParams {
   portalIdentity?: boolean;
   /** A small "how to complete it" box under the button, for request emails. */
   guide?: WorkflowEmailGuide;
+  /**
+   * A full-width sticker banner above the heading, in place of the status
+   * circle: a 536×196 picture under the site's public/email/.
+   */
+  hero?: WorkflowEmailHero;
 }
+
+export interface WorkflowEmailHero {
+  picture: string;
+  /** Read out, and shown in its place by a mail app that blocks pictures. */
+  alt: string;
+}
+
+/** The Memphis sticker banners. Their source artwork lives on the design canvas. */
+export const WORKFLOW_EMAIL_HEROES = {
+  resend: { picture: "hero-resend.png", alt: "Resent reminder" },
+  resendSummary: { picture: "hero-resend-summary.png", alt: "Resent reminder, all in one email" },
+} as const;
 
 export interface WorkflowEmailGuide {
   title: string;
@@ -167,6 +184,7 @@ const INFO_BG = "#EFF6FF";
 const INFO_BORDER = "#BFDBFE";
 const INFO_INK = "#1E3A8A";
 const INFO_ICON = "#1E40AF";
+const HERO_BG = "#FFF7E0";
 const SITE_ORIGIN = "https://pmw-hrform.vercel.app";
 const LOGO_URL = `${SITE_ORIGIN}/logo.png`;
 // logo.png is 1898×999. Outlook for Windows ignores `width:auto` and draws an
@@ -316,6 +334,30 @@ function statusIndicator(status: WorkflowEmailStatusPill): string {
 }
 
 /**
+ * The sticker banner. The cream fill and alt text stand in for it while a mail
+ * app blocks pictures; the size sits in attributes too, for Outlook.
+ */
+function heroBanner(hero: WorkflowEmailHero): string {
+  return `<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+                                <tr>
+                                    <td align="center" bgcolor="${HERO_BG}" style="background-color:${HERO_BG};border-radius:14px">
+                                        <img src="${SITE_ORIGIN}/email/${hero.picture}" width="536" height="196" alt="${escapeEmailHtml(hero.alt)}" style="display:block;width:100%;max-width:536px;height:auto;border:0;border-radius:14px;color:${INK};font-family:${FONT_STACK};font-size:15px;font-weight:700;line-height:196px;text-align:center">
+                                    </td>
+                                </tr>
+                            </table>
+                            ${spacer(24)}`;
+}
+
+/** "18 Nov 2026", in Malaysian time, the same on the server and in the browser. */
+export function formatEmailDate(iso: string): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  const local = new Date(time + 8 * 60 * 60 * 1000);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${local.getUTCDate()} ${months[local.getUTCMonth()]} ${local.getUTCFullYear()}`;
+}
+
+/**
  * A fixed gap. Outlook for Windows ignores margins on tables, images and divs,
  * so a margin there collapses to nothing and blocks run into each other; an
  * empty row of a set height is the one gap every mail app keeps.
@@ -396,10 +438,12 @@ export function renderWorkflowEmail(params: WorkflowEmailTemplateParams): string
                                 <a href="${escapeEmailHtml(params.actionUrl)}" style="color:${BUTTON};word-break:break-all;word-wrap:break-word">${escapeEmailHtml(params.actionUrl)}</a>
                             </p>`
     : "";
-  const statusCircleHtml = params.status ? statusIndicator(params.status) : "";
+  const statusCircleHtml = params.hero
+    ? heroBanner(params.hero)
+    : params.status ? statusIndicator(params.status) : "";
   // A labelled circle already names the status; a grey eyebrow under it would be a second label.
-  const iconLabelled = !!params.status && statusIcon(params.status).labelled;
-  const eyebrowHtml = iconLabelled ? "" : `<p style="margin:0 0 8px 0;font-size:12px;line-height:14px;font-weight:700;color:${MUTED};text-transform:uppercase;letter-spacing:0.06em;text-align:center">${escapeEmailHtml(params.eyebrow)}</p>`;
+  const iconLabelled = !params.hero && !!params.status && statusIcon(params.status).labelled;
+  const eyebrowHtml = iconLabelled ? "" : `<p style="margin:0 0 8px 0;font-size:12px;line-height:14px;font-weight:700;color:${params.hero ? STATUS_ATTENTION : MUTED};text-transform:uppercase;letter-spacing:0.06em;text-align:center">${escapeEmailHtml(params.eyebrow)}</p>`;
   const calloutHtml = params.callout
     ? `<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="${CALLOUT_BG}" style="background-color:${CALLOUT_BG};border:1px solid ${CALLOUT_BORDER};border-radius:8px">
                                 <tr><td style="padding:14px 16px;font-size:14px;line-height:21px;color:${CALLOUT_INK}">${emphasised(plainStepText(params.callout), CALLOUT_INK)}</td></tr>
@@ -565,6 +609,11 @@ export interface ActionRequestEmailParams {
   sender?: string;
   /** The PDF record so far, offered beside the main button when there is one. */
   pdfUrl?: string;
+  /**
+   * Set when this is the same request sent again because nobody acted on it:
+   * a short "you haven't finished this" email with the sticker banner.
+   */
+  resend?: { firstSentAt?: string; daysWaiting?: number };
 }
 
 /**
@@ -577,6 +626,7 @@ export function renderActionRequestEmail(params: ActionRequestEmailParams): stri
   const actionNoun = evaluation ? "evaluation review" : "approval";
   const actionVerb = evaluation ? "review" : "approve";
   const actionLabel = evaluation ? "Review & submit evaluation" : "Review & approve form";
+  if (params.resend) return renderResendRequestEmail(params, params.resend);
   return renderWorkflowEmail({
     preheader: `${params.formTitle} #${params.responseItemId} is waiting for your ${actionNoun}.`,
     eyebrow: "Action required",
@@ -601,6 +651,42 @@ export function renderActionRequestEmail(params: ActionRequestEmailParams): stri
     guide: buildRequestGuide({ formTitle: params.formTitle, layerType: params.layerType, buttonLabel: actionLabel, sender: params.sender }),
     flagNote: FOLLOW_UP_FLAG_NOTE,
     note: "Only the person this step is assigned to should act on it.",
+  });
+}
+
+/** The resend of one request: short, with the sticker banner and no how-to guide. */
+function renderResendRequestEmail(
+  params: ActionRequestEmailParams,
+  resend: { firstSentAt?: string; daysWaiting?: number },
+): string {
+  const evaluation = params.layerType === "evaluation";
+  const actionNoun = evaluation ? "evaluation" : "approval";
+  const days = Math.max(0, Math.trunc(Number(resend.daysWaiting) || 0));
+  const date = formatEmailDate(resend.firstSentAt || "");
+  const ago = days > 0 ? `${days} day${days === 1 ? "" : "s"} ago` : "";
+  const sender = (params.sender || "").trim() || DEFAULT_HR_FORM_SENDER;
+  return renderWorkflowEmail({
+    preheader: `Resent: ${params.formTitle} is still waiting for your ${actionNoun}.`,
+    eyebrow: "Resend · Reminder",
+    hero: WORKFLOW_EMAIL_HEROES.resend,
+    heading: "You haven’t finished this form yet",
+    intro: `We’re sending this request again because it is still waiting for your ${actionNoun}. It takes about 3 minutes.`,
+    details: [
+      { label: "Form", value: params.formTitle },
+      { label: "Training", value: (params.trainingTitle ?? "").trim() },
+      { label: "Applicant", value: (params.applicantName ?? "").trim() },
+      { label: "Reference no.", value: (params.referenceNo ?? "").trim() },
+      { label: "Submission ID", value: `#${params.responseItemId}` },
+      { label: "First sent", value: [date, ago].filter(Boolean).join(" · ") },
+    ],
+    info: params.standInNote || undefined,
+    actionUrl: params.reviewLink || undefined,
+    actionLabel: evaluation ? "Finish my evaluation" : "Finish my approval",
+    secondaryUrl: params.pdfUrl || undefined,
+    secondaryLabel: "View PDF record",
+    portalIdentity: true,
+    flagNote: FOLLOW_UP_FLAG_NOTE,
+    note: `Already done it? Thank you, please ignore this email. Resent by PMW HR from ${sender}; treat any other sender as suspicious.`,
   });
 }
 
