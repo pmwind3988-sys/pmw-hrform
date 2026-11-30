@@ -69,6 +69,13 @@ export interface EmailScheduleEntry {
   attempts: number;
   /** Can be picked for "Send selected now". */
   selectable: boolean;
+  /**
+   * Not sent and nobody to send it to: the schedule names no valid address, or
+   * the step is parked as Needs Routing. Listed under "No reviewer".
+   */
+  noReviewer: boolean;
+  /** Not sent yet, so a reviewer can still be named for it ("Set reviewer"). */
+  assignable: boolean;
   /** A signed-in, non-test link: goes inside a summary when its person has others due at the same run. */
   bundles?: boolean;
 }
@@ -145,6 +152,8 @@ export function compileEmailSchedule(rows: EmailScheduleRow[], now = new Date())
         dueAt: scheduled.dueAt,
         held: !!scheduled.heldForSummary,
         attempts,
+        noReviewer: !sent && (!recipientKey(scheduled.recipient || "") || isNeedsRoutingStatus(row.layerStatuses?.[layer])),
+        assignable: !sent,
       };
 
       if (sent) {

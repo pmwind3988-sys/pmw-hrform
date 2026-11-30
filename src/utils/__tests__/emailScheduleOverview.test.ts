@@ -131,6 +131,20 @@ describe("compileEmailSchedule", () => {
     });
   });
 
+  it("marks a step with nobody to send to as having no reviewer, and any unsent step as assignable", () => {
+    const entries = compileEmailSchedule([
+      row(1, { recipient: "" }),
+      row(2, { recipient: "not an address", dueAt: "2027-01-10T00:00:00.000Z" }),
+      row(3, {}, { layerStatuses: { 2: "Needs Routing" } }),
+      row(4, {}),
+      row(5, { recipient: "", status: "sent" }),
+    ], NOW);
+    const byId = Object.fromEntries(entries.map((e) => [e.itemId, e]));
+    for (const id of [1, 2, 3]) expect(byId[id]).toMatchObject({ noReviewer: true, assignable: true });
+    expect(byId[4]).toMatchObject({ noReviewer: false, assignable: true });
+    expect(byId[5]).toMatchObject({ noReviewer: false, assignable: false });
+  });
+
   it("drops an unsent schedule for a step the submission has moved past", () => {
     expect(compileEmailSchedule([row(1, {}, { currentLayer: 3 })], NOW)).toHaveLength(0);
   });

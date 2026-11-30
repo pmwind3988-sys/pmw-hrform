@@ -3,6 +3,7 @@ import { Box, Button, Checkbox, Chip, FormControl, InputLabel, MenuItem, Select,
 import {
   ChevronRight as ChevronIcon,
   EventOutlined as ScheduleIcon,
+  PersonAddAlt1Outlined as AssignIcon,
   SendOutlined as SendIcon,
 } from "@mui/icons-material";
 
@@ -39,19 +40,38 @@ function groupFormsText(group: EmailScheduleGroup): string {
   return [...counts].map(([title, count]) => `${title} × ${count}`).join(", ");
 }
 
-type ViewFilter = "upcoming" | "attention" | "next" | "later" | "sent" | "all";
+type ViewFilter = "upcoming" | "noreviewer" | "attention" | "next" | "later" | "sent" | "all";
 
 const VIEW_MATCHES: Record<ViewFilter, (entry: EmailScheduleEntry) => boolean> = {
   upcoming: (entry) => isUpcoming(entry),
-  attention: (entry) => entry.state === "held" || entry.state === "failed" || entry.state === "stopped",
+  noreviewer: (entry) => entry.noReviewer,
+  attention: (entry) => entry.noReviewer || entry.state === "held" || entry.state === "failed" || entry.state === "stopped",
   next: (entry) => entry.state === "next-summary" || entry.state === "next-alone",
   later: (entry) => entry.state === "later" && !isUpcoming(entry),
   sent: (entry) => entry.state === "sent-summary" || entry.state === "sent-alone",
   all: () => true,
 };
 
+type SortKey = "default" | "due" | "form" | "submitter";
+
+const SORT_LABELS: Record<SortKey, string> = {
+  default: "Status",
+  due: "Due date",
+  form: "Form",
+  submitter: "Submitted by",
+};
+
+const SORTERS: Record<Exclude<SortKey, "default">, (a: EmailScheduleEntry, b: EmailScheduleEntry) => number> = {
+  due: (a, b) => String(a.dueAt).localeCompare(String(b.dueAt)),
+  form: (a, b) => a.formTitle.localeCompare(b.formTitle) || a.itemId - b.itemId,
+  submitter: (a, b) => a.submittedBy.toLowerCase().localeCompare(b.submittedBy.toLowerCase()) || String(a.dueAt).localeCompare(String(b.dueAt)),
+};
+
+const EMAIL_RE = /^[^\s@;,]+@[^\s@;,]+\.[^\s@;,]+$/;
+
 const VIEW_LABELS: Record<ViewFilter, string> = {
   upcoming: "Next 3 months",
+  noreviewer: "No reviewer",
   attention: "Needs attention",
   next: "Next run only",
   later: "After 3 months",
@@ -73,6 +93,12 @@ const VIEW_LABELS: Record<ViewFilter, string> = {
  * picked email to one date and time, keeping each one's recipient and link.
  * The header box picks every pickable row in the current view.
  *
+ * "No reviewer" lists every unsent email with nobody to send it to (a blank
+ * schedule address, or a step parked as Needs Routing). "Set reviewer" names
+ * one person for every picked step, exactly as Reconfigure this submission
+ * does for one: the step's people are replaced, the scheduled email keeps its
+ * date and follows them, and a parked step starts.
+ *
  * Requests that reach one person as one email at one time (the next run's
  * summary, a later run's, or one already sent) show as a single row; clicking
  * it lists the requests inside. Its box picks all of them.
@@ -82,23 +108,30 @@ export default function EmailSchedulePanel({
   onOpen,
   onSendSelected,
   onRescheduleSelected,
+  onAssignSelected,
 }: {
   entries: EmailScheduleEntry[];
   onOpen: (entry: EmailScheduleEntry) => void;
   onSendSelected: (entries: EmailScheduleEntry[]) => Promise<void>;
   /** `dueAtLocal` is the picker's value, a local `YYYY-MM-DDTHH:mm`. */
   onRescheduleSelected: (entries: EmailScheduleEntry[], dueAtLocal: string) => Promise<void>;
+  /** Names `email` as the reviewer of every picked step. */
+  onAssignSelected: (entries: EmailScheduleEntry[], email: string) => Promise<void>;
 }) {
   const [view, setView] = useState<ViewFilter>("upcoming");
+  const [sort, setSort] = useState<SortKey>("default");
+  const [assignTo, setAssignTo] = useState("");
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [sending, setSending] = useState(false);
-  const [confirming, setConfirming] = useState<"send" | "reschedule" | null>(null);
+  const [confirming, setConfirming] = useState<"send" | "reschedule" | "assign" | null>(null);
   const [rescheduleAt, setRescheduleAt] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   const matching = entries.filter(VIEW_MATCHES[view]);
   // Upcoming reads as a calendar: the next run first, then each later date in turn.
-  const rows = view === "upcoming"
+  const rows = sort !== "default"
+    ? [...matching].sort(SORTERS[sort])
+    : view === "upcoming"
     ? [...matching].sort((a, b) => Number(a.state === "later") - Number(b.state === "later")
       || (a.state === "later" ? String(a.dueAt).localeCompare(String(b.dueAt)) : 0))
     : matching;
@@ -117,9 +150,12 @@ export default function EmailSchedulePanel({
     else next.add(group.key);
     return next;
   });
+  // A row can be picked to send it, to name its reviewer, or both.
+  const isPickable = (entry: EmailScheduleEntry) => entry.selectable || entry.assignable;
   const pickedEntries = entries.filter((entry) => picked.has(entry.key) && entry.selectable);
+  const pickedAssignable = entries.filter((entry) => picked.has(entry.key) && entry.assignable);
   const counts = (filter: ViewFilter) => entries.filter(VIEW_MATCHES[filter]).length;
-  const pickableRows = rows.filter((entry) => entry.selectable);
+  const pickableRows = rows.filter(isPickable);
   const pickedInView = pickableRows.filter((entry) => picked.has(entry.key)).length;
   const allInViewPicked = pickableRows.length > 0 && pickedInView === pickableRows.length;
   const toggleAllInView = () => setPicked((previous) => {
@@ -142,7 +178,7 @@ export default function EmailSchedulePanel({
 
   const toggleGroupPick = (group: EmailScheduleGroup) => setPicked((previous) => {
     const next = new Set(previous);
-    const pickable = group.entries.filter((entry) => entry.selectable);
+    const pickable = group.entries.filter(isPickable);
     const all = pickable.length > 0 && pickable.every((entry) => next.has(entry.key));
     for (const entry of pickable) {
       if (all) next.delete(entry.key);
@@ -155,7 +191,10 @@ export default function EmailSchedulePanel({
     setSending(true);
     try {
       if (confirming === "reschedule") await onRescheduleSelected(pickedEntries, rescheduleAt);
-      else await onSendSelected(pickedEntries);
+      else if (confirming === "assign") {
+        await onAssignSelected(pickedAssignable, assignTo.trim());
+        setAssignTo("");
+      } else await onSendSelected(pickedEntries);
       setPicked(new Set());
     } finally {
       setSending(false);
@@ -182,7 +221,7 @@ export default function EmailSchedulePanel({
       width: 44,
       render: (row) => {
         if (row.kind === "group") {
-          const pickable = row.group.entries.filter((entry) => entry.selectable);
+          const pickable = row.group.entries.filter(isPickable);
           const count = pickable.filter((entry) => picked.has(entry.key)).length;
           return (
             <Checkbox
@@ -202,7 +241,7 @@ export default function EmailSchedulePanel({
           <Checkbox
             size="small"
             checked={picked.has(entry.key)}
-            disabled={!entry.selectable || sending}
+            disabled={!isPickable(entry) || sending}
             onChange={() => toggle(entry)}
             onClick={(event) => event.stopPropagation()}
             slotProps={{ input: { "aria-label": `Select ${entry.formTitle} #${entry.itemId}` } }}
@@ -251,6 +290,8 @@ export default function EmailSchedulePanel({
       maxWidth: 240,
       render: (row) => row.kind === "group"
         ? row.group.recipient || "—"
+        : row.entry.noReviewer
+        ? <Box component="span" sx={{ color: editorial.error, fontWeight: 700 }}>No reviewer</Box>
         : <Box component="span" sx={row.child ? { color: editorial.muted } : undefined}>{row.entry.recipient || "—"}</Box>,
     },
     {
@@ -271,6 +312,9 @@ export default function EmailSchedulePanel({
           <Box component="span">
             <Box component="span" sx={{ fontWeight: 600, color: editorial.navy }}>{entry.formTitle} #{entry.itemId}</Box>
             <Box component="span" sx={{ color: editorial.muted }}> · step {entry.layer}</Box>
+            {entry.submittedBy && (
+              <Box component="span" sx={{ display: "block", color: editorial.muted, ...siType.subtext }}>by {entry.submittedBy}</Box>
+            )}
           </Box>
         );
       },
@@ -330,11 +374,26 @@ export default function EmailSchedulePanel({
                 ))}
               </Select>
             </FormControl>
+            <FormControl size="small" sx={{ minWidth: 150 }}>
+              <InputLabel id="email-schedule-sort">Sort by</InputLabel>
+              <Select
+                labelId="email-schedule-sort"
+                label="Sort by"
+                value={sort}
+                onChange={(event) => setSort(event.target.value as SortKey)}
+              >
+                {(Object.keys(SORT_LABELS) as SortKey[]).map((key) => (
+                  <MenuItem key={key} value={key}>{SORT_LABELS[key]}</MenuItem>
+                ))}
+              </Select>
+            </FormControl>
             {confirming ? (
               <>
                 <Typography sx={{ ...siType.subtext, color: editorial.ink }}>
                   {confirming === "reschedule"
                     ? `Move ${pickedEntries.length} to ${formatWhen(new Date(rescheduleAt).toISOString())}?`
+                    : confirming === "assign"
+                    ? `Make ${assignTo.trim()} the reviewer of ${pickedAssignable.length}?`
                     : `Send ${pickedEntries.length} now?`}
                 </Typography>
                 <Button size="small" disabled={sending} onClick={() => setConfirming(null)} sx={{ textTransform: "none", fontWeight: 700 }}>
@@ -347,11 +406,32 @@ export default function EmailSchedulePanel({
                   onClick={() => void run()}
                   sx={{ textTransform: "none", fontWeight: 700, borderRadius: `${si.radius}px` }}
                 >
-                  {confirming === "reschedule" ? (sending ? "Saving…" : "Yes, reschedule") : (sending ? "Sending…" : "Yes, send")}
+                  {confirming === "reschedule" ? (sending ? "Saving…" : "Yes, reschedule")
+                    : confirming === "assign" ? (sending ? "Saving…" : "Yes, set reviewer")
+                    : (sending ? "Sending…" : "Yes, send")}
                 </Button>
               </>
             ) : (
               <>
+              <TextField
+                size="small"
+                type="email"
+                label="Reviewer email"
+                value={assignTo}
+                onChange={(event) => setAssignTo(event.target.value)}
+                slotProps={{ inputLabel: { shrink: true } }}
+                sx={{ width: 230 }}
+              />
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<AssignIcon />}
+                disabled={pickedAssignable.length === 0 || !EMAIL_RE.test(assignTo.trim())}
+                onClick={() => setConfirming("assign")}
+                sx={{ textTransform: "none", fontWeight: 700, borderRadius: `${si.radius}px` }}
+              >
+                Set reviewer{pickedAssignable.length ? ` (${pickedAssignable.length})` : ""}
+              </Button>
               <TextField
                 size="small"
                 type="datetime-local"
@@ -388,7 +468,7 @@ export default function EmailSchedulePanel({
       }
       status={
         <span>
-          A summary row stands for one email carrying several requests; click it to see them. Picked emails for the same person go as one summary; the rest go on their own. Reschedule moves every picked email to the date and time you choose (your local time). To send one alone, resend, or change who it goes to, open the submission.
+          A summary row stands for one email carrying several requests; click it to see them. Picked emails for the same person go as one summary; the rest go on their own. Reschedule moves every picked email to the date and time you choose (your local time). Set reviewer names one person for every picked step, as Reconfigure does; the email keeps its date. To send one alone, resend, or change who it goes to, open the submission.
         </span>
       }
     >
@@ -402,7 +482,7 @@ export default function EmailSchedulePanel({
           onOpen={(row) => { if (row.kind === "entry") onOpen(row.entry); }}
           pageResetKey={`${view}:${lines.length}:${lines[0] ? (lines[0].kind === "group" ? lines[0].group.key : lines[0].entry.key) : ""}`}
           getRowSx={(row) => row.kind === "entry" && row.child ? { backgroundColor: editorial.skySoft } : undefined}
-          emptyText={view === "attention" ? "Nothing has failed." : "Nothing here among the loaded submissions."}
+          emptyText={view === "attention" ? "Nothing has failed." : view === "noreviewer" ? "Every scheduled email has someone to go to." : "Nothing here among the loaded submissions."}
           minWidth={900}
           pageSize={25}
         />

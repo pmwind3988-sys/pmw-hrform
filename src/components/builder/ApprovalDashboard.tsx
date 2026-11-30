@@ -2505,6 +2505,189 @@ export default function ApprovalDashboard() {
     }
   };
 
+  /**
+   * Names one person for one step of one submission: the Reconfigure save, and
+   * Email schedule's "Set reviewer" for many at once. Throws when the step
+   * cannot be changed; sets no notice of its own, so a batch can sum them up.
+   */
+  const saveStepAssignment = async (
+    item: PendingItem,
+    activeLayers: LayerConfigItem[],
+    input: WorkflowAssignmentSaveInput,
+  ): Promise<{ notice: string; held?: string; patchBody: Record<string, unknown>; currentLayerNumber: number; isPaper: boolean }> => {
+    if (!token) throw new Error("Not signed in.");
+    const email = input.email.trim();
+    const itemKey = getPendingItemKey(item);
+    const itemUrl = `${SP_SITE_URL}/_api/web/lists/getbytitle('${encodeURIComponent(item.Title)}')/items(${item.Id})`;
+    const rawItem = await spGet(token, itemUrl) as Record<string, unknown>;
+    const currentLayerNumber = Number(
+      rawItem.CurrentLayer
+      || rawItem.CurrentApprovalLayer
+      || item.CurrentLayer
+      || item.CurrentApprovalLayer
+      || 0,
+    );
+    if (input.layer < currentLayerNumber) {
+      throw new Error("Completed or earlier workflow layers cannot be reassigned.");
+    }
+    if (isTerminalWorkflowStatus(rawItem[`L${input.layer}_Status`])) {
+      throw new Error(`Layer ${input.layer} is already complete and cannot be reassigned.`);
+    }
+
+    const targetLayer = activeLayers.find((layer) => layer.layerNumber === input.layer);
+    if (!targetLayer) {
+      throw new Error(`Layer ${input.layer} is not available in this submission's workflow.`);
+    }
+
+    const updatedAt = new Date().toISOString();
+    const updatedBy = accounts[0]?.username || accounts[0]?.name || "SYSTEM";
+    const assignmentData = setWorkflowAssignmentOverride(rawItem.WorkflowAssignmentData, {
+      ...input,
+      email,
+      updatedAt,
+      updatedBy,
+      previous: {
+        email: valueToText(rawItem[`L${input.layer}_Email`]) || email,
+        source: "resolved",
+        updatedBy: "SYSTEM",
+        updatedAt: item.SubmittedAt || updatedAt,
+      },
+    });
+    const isManualPaperAssignment = input.forcePaper === true || shouldUseManualPaperForSender(targetLayer, email);
+    // Parked because the directory had no approver for this submitter. Naming
+    // one is what the layer was waiting for, so it starts here rather than
+    // staying flagged with nobody ever told about it.
+    const wasParked = isNeedsRoutingStatus(valueToText(rawItem[`L${input.layer}_Status`]));
+    const patchBody: Record<string, unknown> = {
+      WorkflowAssignmentData: JSON.stringify(assignmentData),
+    };
+    // Naming one person replaces the layer's whole actor set: anyone who
+    // shared it (co-evaluators, an expanded distribution list, the previous
+    // person's PA) must lose access, not merely stop being the primary. The
+    // new person's own stand-ins come with them.
+    const assignedActors = isManualPaperAssignment ? [email] : await withDirectoryStandIns(token, email);
+    const assignedRecipients = writeLayerRecipientFields(patchBody, targetLayer, assignedActors, email);
+    if (isManualPaperAssignment) {
+      // Assigned to the paper/manual mailbox — flag this layer for paper handling.
+      patchBody[`L${input.layer}_Status`] = manualPaperStatusForLayer(targetLayer);
+    } else if (isManualPaperWorkflowStatus(rawItem[`L${input.layer}_Status`]) || wasParked) {
+      // Reassigned away from the paper mailbox, or routed at last — either way
+      // the layer becomes an ordinary pending review.
+      patchBody[`L${input.layer}_Status`] = SP_LAYER_STATUS.PENDING;
+    }
+    if (wasParked && "RoutingNotes" in rawItem) {
+      // The reason explained why the layer was waiting; it no longer is. Guarded
+      // on the column existing, since lists provisioned before it do not have it
+      // and patching an unknown field would fail the whole save.
+      patchBody.RoutingNotes = removeRoutingNoteForLayer(valueToText(rawItem.RoutingNotes), input.layer);
+    }
+    // A parked layer never had an action link minted for it, because there was
+    // nobody to send one to. Mint it now, in the same write as the assignment.
+    const assignedLinkToken = wasParked && input.layer === currentLayerNumber
+      ? ensureLinkToken(targetLayer, rawItem, input.layer, patchBody)
+      : "";
+    if (getScheduledWorkflowEmail(rawItem.WorkflowEmailSchedule, input.layer)) {
+      // Same date, new people: the scheduled email follows the new set.
+      patchBody.WorkflowEmailSchedule = JSON.stringify(updateScheduledWorkflowEmailRecipient(
+        rawItem.WorkflowEmailSchedule,
+        input.layer,
+        joinEmailList(assignedRecipients.length ? assignedRecipients : [email]),
+        updatedAt,
+      ));
+    }
+
+    const maximumLayerNumber = Math.max(
+      input.layer,
+      ...activeLayers.map((layer) => layer.layerNumber),
+    );
+    await ensureWorkflowColumns(token, item.Title, maximumLayerNumber);
+    await spPatch(token, itemUrl, patchBody);
+
+    const serializedAssignments = JSON.stringify(assignmentData);
+    const serializedSchedule = typeof patchBody.WorkflowEmailSchedule === "string"
+      ? patchBody.WorkflowEmailSchedule
+      : item.WorkflowEmailSchedule;
+    const newLayerStatus = patchBody[`L${input.layer}_Status`];
+    // The paper toggle reads the layer's status, so it must see the change.
+    const withStatus = (current: PendingItem): PendingItem => typeof newLayerStatus === "string"
+      ? { ...current, layerStatuses: { ...current.layerStatuses, [input.layer]: newLayerStatus } }
+      : current;
+    const refreshed = (current: PendingItem): PendingItem => withStatus({
+      ...current,
+      WorkflowAssignmentData: serializedAssignments,
+      WorkflowEmailSchedule: serializedSchedule,
+    });
+    setPendingItems((previous) => previous.map((current) =>
+      getPendingItemKey(current) === itemKey ? refreshed(current) : current
+    ));
+    setSelectedItem((current) =>
+      current && getPendingItemKey(current) === itemKey ? refreshed(current) : current
+    );
+
+    const done = { patchBody, currentLayerNumber, isPaper: isManualPaperAssignment };
+    if (isManualPaperAssignment && input.layer === currentLayerNumber) {
+      // The active layer now routes to the paper/manual mailbox — deliver the
+      // manual approval/evaluation notice with the generated PDF straight away.
+      await handleForceResend(item, email);
+      return { ...done, notice: `Layer ${input.layer} flagged for manual/paper handling.` };
+    }
+    if (wasParked && input.layer === currentLayerNumber) {
+      // Start the layer exactly as it would have started at submission time if
+      // the directory had held an answer: same notice, same link, and the same
+      // delay setting — an evaluation set to "3 months" is scheduled, not sent.
+      const cfg = await getFormConfigByTitle(token, item.Title) as FormConfig | null;
+      const reviewLink = buildWorkflowReviewLink({
+        baseUrl: window.location.origin,
+        layerType: targetLayer.type,
+        authMode: targetLayer.authMode,
+        publicToken: targetLayer.publicToken || "",
+        formSlug: valueToText(cfg?.Slug),
+        responseItemId: item.Id,
+        layerNumber: input.layer,
+        linkToken: assignedLinkToken,
+      });
+      // The wait is measured from when the layer went live, not from this
+      // click, so an admin's delay cannot move a real evaluation date.
+      const previousLayerNumber = activeLayers
+        .map((layer) => layer.layerNumber)
+        .filter((layerNumber) => layerNumber < input.layer)
+        .sort((a, b) => a - b)
+        .pop();
+      const emailSchedule = targetLayer.type === "evaluation" ? targetLayer.emailSchedule : undefined;
+      const notification = await triggerApprovalNotification(token, {
+        formTitle: item.Title,
+        submittedBy: item.SubmittedBy,
+        responseItemId: item.Id,
+        layer: input.layer,
+        totalLayers: activeLayers.length || item.totalLayers || input.layer,
+        action: "submit",
+        nextApproverEmail: email,
+        ...(assignedRecipients.length ? { nextRecipients: assignedRecipients } : {}),
+        nextLayerType: targetLayer.type,
+        reviewLink,
+        ...(emailSchedule ? { nextEmailSchedule: emailSchedule } : {}),
+        scheduleAnchor: resolveLayerActivatedAt(rawItem, previousLayerNumber).toISOString(),
+        responseListTitle: item.Title,
+        throwOnEmailError: true,
+      });
+      if (notification.held) {
+        // The reassignment is saved; only its email was held by the routing check.
+        return { ...done, notice: `Layer ${input.layer} routed to ${email}.`, held: workflowEmailHoldMessage(notification.held) };
+      }
+      const scheduled = emailSchedule && emailSchedule.mode !== "immediate";
+      return {
+        ...done,
+        notice: scheduled
+          ? `Layer ${input.layer} routed to ${email}. The evaluation email is scheduled, not sent now — same wait as any other submission of this form.`
+          : `Layer ${input.layer} routed to ${email}, and the notice has been sent.`,
+      };
+    }
+    return {
+      ...done,
+      notice: `Layer ${input.layer} ${targetLayer.type === "evaluation" ? "evaluator" : "approver"} updated${isManualPaperAssignment ? " and flagged for manual/paper handling" : ""}${wasParked ? " and routed" : ""} for this submission only.`,
+    };
+  };
+
   const handleSaveWorkflowAssignment = async (input: WorkflowAssignmentSaveInput): Promise<boolean> => {
     if (!token || !selectedItem || !isSuperuser) return false;
     const email = input.email.trim();
@@ -2517,105 +2700,13 @@ export default function ApprovalDashboard() {
     setError("");
     setEmailNotice("");
     try {
-      const itemKey = getPendingItemKey(selectedItem);
-      const itemUrl = `${SP_SITE_URL}/_api/web/lists/getbytitle('${encodeURIComponent(selectedItem.Title)}')/items(${selectedItem.Id})`;
-      const rawItem = await spGet(token, itemUrl) as Record<string, unknown>;
-      const currentLayerNumber = Number(
-        rawItem.CurrentLayer
-        || rawItem.CurrentApprovalLayer
-        || selectedItem.CurrentLayer
-        || selectedItem.CurrentApprovalLayer
-        || 0,
-      );
-      if (input.layer < currentLayerNumber) {
-        throw new Error("Completed or earlier workflow layers cannot be reassigned.");
-      }
-      if (isTerminalWorkflowStatus(rawItem[`L${input.layer}_Status`])) {
-        throw new Error(`Layer ${input.layer} is already complete and cannot be reassigned.`);
-      }
-
-      const targetLayer = selectedActiveLayers.find((layer) => layer.layerNumber === input.layer);
-      if (!targetLayer) {
-        throw new Error(`Layer ${input.layer} is not available in this submission's workflow.`);
-      }
-
-      const updatedAt = new Date().toISOString();
-      const updatedBy = accounts[0]?.username || accounts[0]?.name || "SYSTEM";
-      const assignmentData = setWorkflowAssignmentOverride(rawItem.WorkflowAssignmentData, {
-        ...input,
-        email,
-        updatedAt,
-        updatedBy,
-        previous: {
-          email: valueToText(rawItem[`L${input.layer}_Email`]) || email,
-          source: "resolved",
-          updatedBy: "SYSTEM",
-          updatedAt: selectedItem.SubmittedAt || updatedAt,
-        },
-      });
-      const isManualPaperAssignment = input.forcePaper === true || shouldUseManualPaperForSender(targetLayer, email);
-      // Parked because the directory had no approver for this submitter. Naming
-      // one is what the layer was waiting for, so it starts here rather than
-      // staying flagged with nobody ever told about it.
-      const wasParked = isNeedsRoutingStatus(valueToText(rawItem[`L${input.layer}_Status`]));
-      const patchBody: Record<string, unknown> = {
-        WorkflowAssignmentData: JSON.stringify(assignmentData),
-      };
-      // Naming one person replaces the layer's whole actor set: anyone who
-      // shared it (co-evaluators, an expanded distribution list, the previous
-      // person's PA) must lose access, not merely stop being the primary. The
-      // new person's own stand-ins come with them.
-      const assignedActors = isManualPaperAssignment ? [email] : await withDirectoryStandIns(token, email);
-      const assignedRecipients = writeLayerRecipientFields(patchBody, targetLayer, assignedActors, email);
-      if (isManualPaperAssignment) {
-        // Assigned to the paper/manual mailbox — flag this layer for paper handling.
-        patchBody[`L${input.layer}_Status`] = manualPaperStatusForLayer(targetLayer);
-      } else if (isManualPaperWorkflowStatus(rawItem[`L${input.layer}_Status`]) || wasParked) {
-        // Reassigned away from the paper mailbox, or routed at last — either way
-        // the layer becomes an ordinary pending review.
-        patchBody[`L${input.layer}_Status`] = SP_LAYER_STATUS.PENDING;
-      }
-      if (wasParked && "RoutingNotes" in rawItem) {
-        // The reason explained why the layer was waiting; it no longer is. Guarded
-        // on the column existing, since lists provisioned before it do not have it
-        // and patching an unknown field would fail the whole save.
-        patchBody.RoutingNotes = removeRoutingNoteForLayer(valueToText(rawItem.RoutingNotes), input.layer);
-      }
-      // A parked layer never had an action link minted for it, because there was
-      // nobody to send one to. Mint it now, in the same write as the assignment.
-      const assignedLinkToken = wasParked && input.layer === currentLayerNumber
-        ? ensureLinkToken(targetLayer, rawItem, input.layer, patchBody)
-        : "";
-      if (getScheduledWorkflowEmail(rawItem.WorkflowEmailSchedule, input.layer)) {
-        // Same date, new people: the scheduled email follows the new set.
-        patchBody.WorkflowEmailSchedule = JSON.stringify(updateScheduledWorkflowEmailRecipient(
-          rawItem.WorkflowEmailSchedule,
-          input.layer,
-          joinEmailList(assignedRecipients.length ? assignedRecipients : [email]),
-          updatedAt,
-        ));
-      }
-
-      const maximumLayerNumber = Math.max(
-        input.layer,
-        ...selectedActiveLayers.map((layer) => layer.layerNumber),
-      );
-      await ensureWorkflowColumns(token, selectedItem.Title, maximumLayerNumber);
-      await spPatch(token, itemUrl, patchBody);
-
+      const result = await saveStepAssignment(selectedItem, selectedActiveLayers, { ...input, email });
+      const { patchBody, currentLayerNumber } = result;
       setLayerFields((previous) => ({
         ...previous,
         ...Object.fromEntries(Object.entries(patchBody).filter(([key]) => /^L\d+_/.test(key))),
       }));
-      const serializedAssignments = JSON.stringify(assignmentData);
-      const serializedSchedule = typeof patchBody.WorkflowEmailSchedule === "string"
-        ? patchBody.WorkflowEmailSchedule
-        : selectedItem.WorkflowEmailSchedule;
       const newLayerStatus = patchBody[`L${input.layer}_Status`];
-      // The paper toggle reads the layer's status, so it must see the change.
-      const withStatus = (current: PendingItem): PendingItem => typeof newLayerStatus === "string"
-        ? { ...current, layerStatuses: { ...current.layerStatuses, [input.layer]: newLayerStatus } }
-        : current;
       setCompletedLayers((previous) => ({
         ...previous,
         [input.layer]: {
@@ -2624,24 +2715,6 @@ export default function ApprovalDashboard() {
           ...(typeof newLayerStatus === "string" ? { status: newLayerStatus } : {}),
         },
       }));
-      setPendingItems((previous) => previous.map((current) =>
-        getPendingItemKey(current) === itemKey
-          ? withStatus({
-            ...current,
-            WorkflowAssignmentData: serializedAssignments,
-            WorkflowEmailSchedule: serializedSchedule,
-          })
-          : current
-      ));
-      setSelectedItem((current) =>
-        current && getPendingItemKey(current) === itemKey
-          ? withStatus({
-            ...current,
-            WorkflowAssignmentData: serializedAssignments,
-            WorkflowEmailSchedule: serializedSchedule,
-          })
-          : current
-      );
       if (input.layer === currentLayerNumber) {
         setManualEmailRecipient(email);
         setSelectedLayerAccess((previous) => previous ? {
@@ -2651,66 +2724,9 @@ export default function ApprovalDashboard() {
           override: true,
         } : previous);
       }
-      if (isManualPaperAssignment && input.layer === currentLayerNumber) {
-        // The active layer now routes to the paper/manual mailbox — deliver the
-        // manual approval/evaluation notice with the generated PDF straight away.
-        await handleForceResend(selectedItem, email);
-      } else if (wasParked && input.layer === currentLayerNumber) {
-        // Start the layer exactly as it would have started at submission time if
-        // the directory had held an answer: same notice, same link, and the same
-        // delay setting — an evaluation set to "3 months" is scheduled, not sent.
-        const cfg = await getFormConfigByTitle(token, selectedItem.Title) as FormConfig | null;
-        const reviewLink = buildWorkflowReviewLink({
-          baseUrl: window.location.origin,
-          layerType: targetLayer.type,
-          authMode: targetLayer.authMode,
-          publicToken: targetLayer.publicToken || "",
-          formSlug: valueToText(cfg?.Slug),
-          responseItemId: selectedItem.Id,
-          layerNumber: input.layer,
-          linkToken: assignedLinkToken,
-        });
-        // The wait is measured from when the layer went live, not from this
-        // click, so an admin's delay cannot move a real evaluation date.
-        const previousLayerNumber = selectedActiveLayers
-          .map((layer) => layer.layerNumber)
-          .filter((layerNumber) => layerNumber < input.layer)
-          .sort((a, b) => a - b)
-          .pop();
-        const emailSchedule = targetLayer.type === "evaluation" ? targetLayer.emailSchedule : undefined;
-        const notification = await triggerApprovalNotification(token, {
-          formTitle: selectedItem.Title,
-          submittedBy: selectedItem.SubmittedBy,
-          responseItemId: selectedItem.Id,
-          layer: input.layer,
-          totalLayers: selectedActiveLayers.length || selectedItem.totalLayers || input.layer,
-          action: "submit",
-          nextApproverEmail: email,
-          ...(assignedRecipients.length ? { nextRecipients: assignedRecipients } : {}),
-          nextLayerType: targetLayer.type,
-          reviewLink,
-          ...(emailSchedule ? { nextEmailSchedule: emailSchedule } : {}),
-          scheduleAnchor: resolveLayerActivatedAt(rawItem, previousLayerNumber).toISOString(),
-          responseListTitle: selectedItem.Title,
-          throwOnEmailError: true,
-        });
-        const scheduled = emailSchedule && emailSchedule.mode !== "immediate";
-        if (notification.held) {
-          // The reassignment is saved; only its email was held by the routing check.
-          setEmailNotice(`Layer ${input.layer} routed to ${email}.`);
-          setError(workflowEmailHoldMessage(notification.held));
-          return true;
-        }
-        setEmailNotice(
-          scheduled
-            ? `Layer ${input.layer} routed to ${email}. The evaluation email is scheduled, not sent now — same wait as any other submission of this form.`
-            : `Layer ${input.layer} routed to ${email}, and the notice has been sent.`,
-        );
-      } else {
-        setEmailNotice(
-          `Layer ${input.layer} ${targetLayer.type === "evaluation" ? "evaluator" : "approver"} updated${isManualPaperAssignment ? " and flagged for manual/paper handling" : ""}${wasParked ? " and routed" : ""} for this submission only.`,
-        );
-      }
+      // A paper hand-off reports through handleForceResend's own notice.
+      if (!(result.isPaper && input.layer === currentLayerNumber)) setEmailNotice(result.notice);
+      if (result.held) setError(result.held);
       return true;
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not update this workflow assignment.");
@@ -3516,6 +3532,58 @@ export default function ApprovalDashboard() {
     }
   };
 
+  /**
+   * Email schedule → "Set reviewer": names one person for every picked step,
+   * one submission at a time, through the same save as Reconfigure.
+   */
+  const handleAssignSelectedEmails = async (entries: EmailScheduleEntry[], email: string) => {
+    if (!token || !isSuperuser || entries.length === 0) return;
+    const address = email.trim();
+    if (!EMAIL_RE.test(address)) {
+      setError("Enter a valid approver or evaluator email address.");
+      return;
+    }
+    setError("");
+    setEmailNotice("");
+    let assigned = 0;
+    const held: string[] = [];
+    const skipped: string[] = [];
+    try {
+      // One at a time: each re-reads its row, and two steps of one submission share columns.
+      for (const entry of entries) {
+        const label = `${entry.formTitle} #${entry.itemId}`;
+        const item = pendingItems.find((current) => current.Title === entry.formTitle && current.Id === entry.itemId);
+        if (!item) {
+          skipped.push(`${label}: not loaded`);
+          continue;
+        }
+        const configSource = itemLayerConfigsRef.current[getPendingItemKey(item)] || formLayerConfigsRef.current[item.Title];
+        const activeLayers = getActiveLayers(configSource, item.SelectedBranch);
+        if (!activeLayers.length) {
+          skipped.push(`${label}: its workflow could not be read`);
+          continue;
+        }
+        try {
+          const result = await saveStepAssignment(item, activeLayers, {
+            layer: entry.layer,
+            email: address,
+            reason: "Reviewer set from Email schedule",
+          });
+          assigned += 1;
+          if (result.held) held.push(label);
+        } catch (assignError) {
+          skipped.push(`${label}: ${assignError instanceof Error ? assignError.message : "could not be saved"}`);
+        }
+      }
+      const parts = [`${assigned} of ${entries.length} now go to ${address}`];
+      if (held.length) parts.push(`email held by the routing check for ${held.join(", ")}`);
+      if (skipped.length) parts.push(`not changed: ${skipped.join("; ")}`);
+      setEmailNotice(`Reviewer set: ${parts.join(". ")}.`);
+    } finally {
+      await refreshEmailColumns(entries);
+    }
+  };
+
   return (
     // One screen. On a wide screen the shell has no top or bottom bar, only the
     // page padding (~64px); the header, stage pills and filters above the panes
@@ -3762,6 +3830,7 @@ export default function ApprovalDashboard() {
             onOpen={openScheduledEmailItem}
             onSendSelected={handleSendSelectedEmails}
             onRescheduleSelected={handleRescheduleSelectedEmails}
+            onAssignSelected={handleAssignSelectedEmails}
           />
         )}
 
