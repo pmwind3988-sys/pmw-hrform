@@ -2689,7 +2689,7 @@ interface EmailParams {
   testRun?: { ticket: string; slug: string };
 }
 
-interface WorkflowEmailAttachment {
+export interface WorkflowEmailAttachment {
   name: string;
   contentType: string;
   contentBytes: string;
@@ -2782,6 +2782,11 @@ interface ApprovalNotificationParams {
    */
   scheduleAnchor?: string;
   attachments?: WorkflowEmailAttachment[];
+  /**
+   * Files for the submitter's completed / rejected email only (the finished
+   * PDF). Kept apart from `attachments`, which belongs to the paper notice.
+   */
+  outcomeAttachments?: WorkflowEmailAttachment[];
   /** Present only while a test run is in progress; forwarded to every `sendSpEmail` call below. */
   testRun?: { ticket: string; slug: string };
   /** A rejection: the reason the reviewer typed, printed in the submitter's email. */
@@ -2828,7 +2833,7 @@ async function getNotificationSubjectContext(
   token: string,
   responseListTitle: string,
   responseItemId: number,
-): Promise<{ referenceNo: string; applicantName: string; trainingTitle: string }> {
+): Promise<{ referenceNo: string; applicantName: string; trainingTitle: string; linkedUserEmail: string; storedPdfUrl: string }> {
   try {
     const item = await spGet(
       token,
@@ -2838,11 +2843,15 @@ async function getNotificationSubjectContext(
       referenceNo: String(item[REFERENCE_NO_FIELD] || "").trim(),
       applicantName: resolveApplicantName(item),
       trainingTitle: resolveTrainingTitle(item),
+      // A public-link row records "GUEST"; HR may have linked it to a person
+      // since. That address is where the outcome email goes instead.
+      linkedUserEmail: String(item.LinkedUserEmail || "").trim(),
+      storedPdfUrl: String(item.PdfUrl || "").trim(),
     };
   } catch {
     // A list without the column, or an unreadable item, simply means a shorter
     // subject line — never a failed notification.
-    return { referenceNo: "", applicantName: "", trainingTitle: "" };
+    return { referenceNo: "", applicantName: "", trainingTitle: "", linkedUserEmail: "", storedPdfUrl: "" };
   }
 }
 
@@ -2966,7 +2975,7 @@ export async function triggerApprovalNotification(
   token: string,
   params: ApprovalNotificationParams
 ): Promise<{ held?: WorkflowEmailHold }> {
-  const { formTitle, submittedBy, responseItemId, layer, totalLayers, action = 'submit', nextApproverEmail, nextRecipients, nextLayerType = 'approval', nextLayerNumber, reviewLink, pdfUrl, responseListTitle = formTitle, throwOnEmailError = false, nextEmailSchedule, scheduleAnchor, attachments, testRun, rejectionReason, decidedBy, resend } = params;
+  const { formTitle, submittedBy, responseItemId, layer, totalLayers, action = 'submit', nextApproverEmail, nextRecipients, nextLayerType = 'approval', nextLayerNumber, reviewLink, pdfUrl, responseListTitle = formTitle, throwOnEmailError = false, nextEmailSchedule, scheduleAnchor, attachments, testRun, rejectionReason, decidedBy, resend, outcomeAttachments } = params;
   // One address stays a plain string so existing single-assignee mail is byte
   // for byte unchanged; only fan-out layers become an array.
   const deliveryList = (primary: string): string | string[] => {
@@ -2975,7 +2984,7 @@ export async function triggerApprovalNotification(
     return recipients.length === 1 ? recipients[0] : recipients;
   };
   const displayNextLayerNumber = nextLayerNumber ?? layer + 1;
-  const { referenceNo, applicantName, trainingTitle } = await getNotificationSubjectContext(
+  const { referenceNo, applicantName, trainingTitle, linkedUserEmail, storedPdfUrl } = await getNotificationSubjectContext(
     token,
     responseListTitle,
     responseItemId,
@@ -3009,6 +3018,12 @@ export async function triggerApprovalNotification(
     return resolved;
   };
   const isEmailAddress = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  // Who hears the outcome: the submitter's own address, or for a public-link
+  // ("GUEST") row the person HR linked it to. Routing never reads this.
+  const outcomeRecipient = isEmailAddress(submittedBy)
+    ? submittedBy
+    : isEmailAddress(linkedUserEmail) ? linkedUserEmail : '';
+  const outcomePdfUrl = absolutePdfUrl(pdfUrl || storedPdfUrl);
   // Who on the email is standing in for the step's own person. Imported late:
   // the directory module imports this one.
   const standInNoteFor = async (primary: string, recipients: string | string[]): Promise<string | undefined> => {
@@ -3192,12 +3207,13 @@ export async function triggerApprovalNotification(
           }),
         });
         if (held) return { held };
-      } else if (layer === totalLayers && isEmailAddress(submittedBy)) {
+      } else if (layer === totalLayers && outcomeRecipient) {
         // Final approval - notify submitter
         await sendSpEmail(token, {
           testRun,
-          to: submittedBy,
+          to: outcomeRecipient,
           subject: subjectFor('Completed'),
+          ...(outcomeAttachments?.length ? { attachments: outcomeAttachments } : {}),
           workflow: {
             listTitle: responseListTitle,
             responseItemId,
@@ -3212,16 +3228,17 @@ export async function triggerApprovalNotification(
             referenceNo,
             applicantName,
             submissionsUrl: `${window.location.origin}/submissions`,
-            pdfUrl: absolutePdfUrl(pdfUrl),
+            pdfUrl: outcomePdfUrl,
           }),
         });
       }
-    } else if (action === 'reject' && isEmailAddress(submittedBy)) {
+    } else if (action === 'reject' && outcomeRecipient) {
       // Notify submitter of rejection
       await sendSpEmail(token, {
         testRun,
-        to: submittedBy,
+        to: outcomeRecipient,
         subject: subjectFor('Rejected'),
+        ...(outcomeAttachments?.length ? { attachments: outcomeAttachments } : {}),
         workflow: {
           listTitle: responseListTitle,
           responseItemId,
@@ -3238,7 +3255,7 @@ export async function triggerApprovalNotification(
           reason: rejectionReason,
           decidedBy,
           submissionsUrl: `${window.location.origin}/submissions`,
-          pdfUrl: absolutePdfUrl(pdfUrl),
+          pdfUrl: outcomePdfUrl,
         }),
       });
     }

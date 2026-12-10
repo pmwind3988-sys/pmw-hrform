@@ -12,7 +12,7 @@ import { useNativeForm } from "../native/useNativeForm";
 import "../native/native-form.css";
 
 import { getFormConfigByTitle, spGet, triggerApprovalNotification } from "../utils/formBuilderSP";
-import type { MatrixColumnDef } from "../utils/formBuilderSP";
+import type { MatrixColumnDef, WorkflowEmailAttachment } from "../utils/formBuilderSP";
 import { normalizeLayerStatus } from "../utils/statusConstants";
 import { buildSurveyJson } from "../utils/FormBuilderEngine";
 import type { LayerConfigItem, EvaluationDataEntry, EvaluationLayerConfig, FormBuilderField } from "../types";
@@ -97,10 +97,10 @@ async function getVersionPayload(
 }
 
 // ── PDF Helper ─────────────────────────────────────────────────────────────
-async function loadPdfAndGenerate(token: string, listTitle: string, responseItemId: number, formTitle: string, formStatus: string): Promise<void> {
+async function loadPdfAndGenerate(token: string, listTitle: string, responseItemId: number, formTitle: string, formStatus: string): Promise<GeneratedPdf> {
   try {
     const cfg = await getFormConfigByTitle(token, formTitle);
-    if (!cfg) return;
+    if (!cfg) return {};
 
     const respItem = await spGet(
       token,
@@ -109,7 +109,7 @@ async function loadPdfAndGenerate(token: string, listTitle: string, responseItem
     const formVersion = valueToText(respItem.FormVersion) || valueToText((cfg as unknown as Record<string, unknown>).CurrentVersion) || "1.0";
     const publishKey = valueToText(respItem.PublishKey) || valueToText((cfg as unknown as Record<string, unknown>).CurrentPublishKey);
     const parsed = await getVersionPayload(token, String(cfg.Title), formVersion, publishKey);
-    if (!parsed) return;
+    if (!parsed) return {};
     const surveyContent = parsed.surveyJson || parsed;
     const versionMeta = typeof parsed.meta === "object" && parsed.meta !== null && !Array.isArray(parsed.meta)
       ? parsed.meta as Record<string, unknown>
@@ -133,7 +133,8 @@ async function loadPdfAndGenerate(token: string, listTitle: string, responseItem
     }
 
     const { generateAndStorePdf, buildPdfLayerResults } = await import("../utils/generateFormPdf");
-    await generateAndStorePdf(token, listTitle, responseItemId, {
+    let blob: Blob | undefined;
+    const pdfUrl = await generateAndStorePdf(token, listTitle, responseItemId, {
       surveyJson: surveyContent as PdfFormData["surveyJson"],
       responseData: data,
       layerResults: buildPdfLayerResults(respItem, 10, parsed.layerConfig ?? cfg.LayerConfig, [cfg.LayerConfig]),
@@ -154,10 +155,30 @@ async function loadPdfAndGenerate(token: string, listTitle: string, responseItem
       documentHeader: typeof versionMeta.documentHeader === "object" && versionMeta.documentHeader !== null && !Array.isArray(versionMeta.documentHeader)
         ? versionMeta.documentHeader as PdfFormData["documentHeader"]
         : undefined,
-    });
+    }, { onGeneratedBlob: (generated) => { blob = generated; } });
+    return { pdfUrl, blob };
   } catch {
     /* PDF generation is best-effort after the workflow state is persisted. */
+    return {};
   }
+}
+
+type GeneratedPdf = { pdfUrl?: string; blob?: Blob };
+
+// The completed PDF rides on the submitter's email as an attachment. Above this
+// size only the link is sent: /api/send-email runs on a Vercel function whose
+// request body caps at ~4.5 MB, and base64 grows the file by a third.
+const MAX_ATTACHED_PDF_BYTES = 3 * 1024 * 1024;
+
+async function pdfAttachment(blob: Blob | undefined, formTitle: string, responseItemId: number): Promise<WorkflowEmailAttachment | undefined> {
+  if (!blob || blob.size === 0 || blob.size > MAX_ATTACHED_PDF_BYTES) return undefined;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  const safeTitle = formTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "submission";
+  return { name: `${safeTitle}_${responseItemId}.pdf`, contentType: "application/pdf", contentBytes: btoa(binary) };
 }
 
 type AuthState = "checking" | "authorized" | "unauthorized" | "error";
@@ -798,16 +819,18 @@ export default function EvaluationPage({ embedded }: { embedded?: EmbeddedEvalua
       // Whether anything comes after this step is the server's answer, read off
       // the record it has just written rather than guessed at from here.
       const isFinal = !json.advancedToLayer;
+      let generatedPdf: GeneratedPdf = {};
       if (action === "reject") {
-        await loadPdfAndGenerate(token, listTitle, respId, formTitle, "rejected");
+        generatedPdf = await loadPdfAndGenerate(token, listTitle, respId, formTitle, "rejected");
       } else if (isFinal) {
-        await loadPdfAndGenerate(token, listTitle, respId, formTitle, "completed");
+        generatedPdf = await loadPdfAndGenerate(token, listTitle, respId, formTitle, "completed");
       }
 
       // The next reviewer's email goes out from the server, in the same breath
       // as the advance it announces. Left here is the note to whoever submitted,
       // which is only due once the workflow has finished one way or the other.
       if (action === "reject" || isFinal) {
+        const outcomePdf = await pdfAttachment(generatedPdf.blob, formTitle, respId).catch(() => undefined);
         await triggerApprovalNotification(token, {
           formTitle,
           submittedBy: valueToText(responseData?.SubmittedBy) || userEmail,
@@ -819,6 +842,8 @@ export default function EvaluationPage({ embedded }: { embedded?: EmbeddedEvalua
             ? Math.max(totalLayers || displayLayerNumber, displayLayerNumber)
             : displayLayerNumber,
           action: action === "reject" ? "reject" : "approve",
+          ...(generatedPdf.pdfUrl ? { pdfUrl: generatedPdf.pdfUrl } : {}),
+          ...(outcomePdf ? { outcomeAttachments: [outcomePdf] } : {}),
           ...(action === "reject" ? { rejectionReason, decidedBy: isPublic ? "" : accounts[0]?.name || "" } : {}),
         });
       }
