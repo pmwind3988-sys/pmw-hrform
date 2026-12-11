@@ -74,6 +74,8 @@ export interface NativeColumn {
    * locked, and the respondent cannot add or remove rows. See `presetRows.ts`.
    */
   presetValues: string[];
+  /** Every filled row must answer this column (the builder's per-column "Required"). */
+  required?: boolean;
 }
 
 export interface NativeValidator {
@@ -358,7 +360,7 @@ function toColumns(raw: unknown): NativeColumn[] {
     // list the author configured.
     const cellType = CELL_TYPES[declared] ?? (choices.length > 0 ? "select" : "text");
     const group = str(o.group).trim();
-    return [{ name, title: str(o.title, name), cellType, choices, group: group || undefined, presetValues: toPresetValues(o.presetValues) }];
+    return [{ name, title: str(o.title, name), cellType, choices, group: group || undefined, presetValues: toPresetValues(o.presetValues), ...(o.isRequired === true ? { required: true } : {}) }];
   });
 }
 

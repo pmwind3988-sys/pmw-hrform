@@ -389,7 +389,7 @@ function NeedsTable({ table, runtime, disabled }: { table: NativeElement; runtim
           <thead>
             <tr>
               <th scope="col">No</th>
-              {columns.map((c) => <th key={c.column.name} scope="col">{c.label}</th>)}
+              {columns.map((c) => <th key={c.column.name} scope="col">{c.label}{c.column.required ? <span className="pna-req">&nbsp;*</span> : null}</th>)}
             </tr>
           </thead>
           <tbody>

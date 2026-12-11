@@ -184,3 +184,33 @@ describe("checkAnswer — a date bound is honoured, not quietly dropped", () => 
     expect(checkAnswer(q, "2099-01-01", "full")).toBe("");
   });
 });
+
+describe("checkAnswer — a table column marked Required", () => {
+  const table = () => question({
+    type: "matrixdynamic",
+    columns: [
+      { name: "Need", title: "Training Needs", cellType: "text" },
+      { name: "Priority", title: "Priority", cellType: "checkbox", choices: ["Low", "High"], isRequired: true },
+      { name: "Relevancy", title: "Relevancy", cellType: "text", isRequired: true },
+      { name: "Notes", title: "Notes", cellType: "text" },
+    ],
+  });
+
+  it("names the row and the empty required columns", () => {
+    expect(checkAnswer(table(), [{ Need: "Excel", Priority: "High", Relevancy: "x" }, { Need: "Power BI" }], "full"))
+      .toBe("Row 2: fill in Priority, Relevancy.");
+  });
+
+  it("ignores wholly empty rows and passes complete ones", () => {
+    expect(checkAnswer(table(), [{ Need: "Excel", Priority: "High", Relevancy: "x" }, {}, { Need: "" }], "full")).toBe("");
+  });
+
+  it("waits for submission rather than reporting while typing", () => {
+    expect(checkAnswer(table(), [{ Need: "Excel" }], "live")).toBe("");
+  });
+
+  it("asks nothing of a column left optional", () => {
+    const q = question({ type: "matrixdynamic", columns: [{ name: "Need", cellType: "text" }, { name: "Notes", cellType: "text" }] });
+    expect(checkAnswer(q, [{ Need: "Excel" }], "full")).toBe("");
+  });
+});

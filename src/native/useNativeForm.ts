@@ -172,6 +172,17 @@ export function checkAnswer(q: NativeElement, value: unknown, stage: CheckStage 
   if (q.required && isBlank(value)) {
     return full ? q.requiredMessage || "This field is required." : "";
   }
+  // A table column marked Required must be answered on every row that has
+  // anything in it; wholly empty rows are not submitted, so they are not asked.
+  if (full && q.kind === "table" && Array.isArray(value)) {
+    const required = q.columns.filter((c) => c.required);
+    for (let i = 0; i < value.length && required.length > 0; i++) {
+      const cells = value[i];
+      if (!cells || typeof cells !== "object" || Object.values(cells as Record<string, unknown>).every(isBlank)) continue;
+      const missing = required.filter((c) => isBlank((cells as Record<string, unknown>)[c.name])).map((c) => c.title || c.name);
+      if (missing.length > 0) return `Row ${i + 1}: fill in ${missing.join(", ")}.`;
+    }
+  }
   if (isBlank(value)) return "";
 
   if (typeof value === "string") {

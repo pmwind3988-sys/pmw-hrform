@@ -1755,9 +1755,9 @@ function FieldTypeProps({ field, onChange, allFields }: { field: FormBuilderFiel
 }
 
 function MatrixColumnsEditor({ columns, token, onChange }: {
-  columns: { name: string; title: string; cellType?: string; group?: string; presetValues?: string[]; choices?: string[]; multiSelect?: boolean; choicesSource?: { list?: string; column?: string }; filteredListSource?: { list?: string; valueColumn?: string; labelColumn?: string; filterColumn?: string; filterValue?: string; choicesLoaded?: boolean } }[];
+  columns: { name: string; title: string; cellType?: string; group?: string; presetValues?: string[]; choices?: string[]; multiSelect?: boolean; isRequired?: boolean; choicesSource?: { list?: string; column?: string }; filteredListSource?: { list?: string; valueColumn?: string; labelColumn?: string; filterColumn?: string; filterValue?: string; choicesLoaded?: boolean } }[];
   token?: string;
-  onChange: (cols: { name: string; title: string; cellType?: string; group?: string; presetValues?: string[]; choices?: string[]; multiSelect?: boolean; choicesSource?: { list?: string; column?: string }; filteredListSource?: { list?: string; valueColumn?: string; labelColumn?: string; filterColumn?: string; filterValue?: string; choicesLoaded?: boolean } }[]) => void;
+  onChange: (cols: { name: string; title: string; cellType?: string; group?: string; presetValues?: string[]; choices?: string[]; multiSelect?: boolean; isRequired?: boolean; choicesSource?: { list?: string; column?: string }; filteredListSource?: { list?: string; valueColumn?: string; labelColumn?: string; filterColumn?: string; filterValue?: string; choicesLoaded?: boolean } }[]) => void;
 }) {
   const addCol = () => {
     const title = `Column ${columns.length + 1}`;
@@ -1816,6 +1816,9 @@ function MatrixColumnsEditor({ columns, token, onChange }: {
             { value: "checkbox", label: "Checkbox" },
             { value: "boolean", label: "Boolean" },
           ]} />
+          <label title="Every filled row must answer this column before the form can be submitted" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: C.textMuted }}>
+            <input type="checkbox" checked={!!col.isRequired} onChange={e => updateCol(i, { isRequired: e.target.checked || undefined })} aria-label={`Column ${i + 1} required`} /> Required
+          </label>
           {col.cellType === "dropdown" && <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: C.textMuted }}>
             <input type="checkbox" checked={!!col.multiSelect} onChange={e => updateCol(i, { multiSelect: e.target.checked })} /> Multi-select
           </label>}
@@ -2321,7 +2324,7 @@ function PropertyPanel({ field, allFields, onChange, onClose, token }: {
                     )}
                     {isMatrix && (
                       <MatrixColumnsEditor
-                        columns={(field.columns || field.tableConfigColumns || []) as { name: string; title: string; cellType?: string; group?: string; presetValues?: string[]; choices?: string[]; multiSelect?: boolean; choicesSource?: { list?: string; column?: string }; filteredListSource?: { list?: string; valueColumn?: string; labelColumn?: string; filterColumn?: string; filterValue?: string; choicesLoaded?: boolean } }[]}
+                        columns={(field.columns || field.tableConfigColumns || []) as { name: string; title: string; cellType?: string; group?: string; presetValues?: string[]; choices?: string[]; multiSelect?: boolean; isRequired?: boolean; choicesSource?: { list?: string; column?: string }; filteredListSource?: { list?: string; valueColumn?: string; labelColumn?: string; filterColumn?: string; filterValue?: string; choicesLoaded?: boolean } }[]}
                         token={token}
                         onChange={cols => onChange({ columns: cols, tableConfigColumns: cols })}
                       />
