@@ -14,6 +14,7 @@ import { buildSubmissionGroups, instanceState, type FormInstance } from "../../u
 import { listFormInstances } from "../../utils/formInstancesSP";
 import { workflowEmailHoldMessage } from "../../utils/workflowEmailHoldMessage";
 import { spGet, spPatch, triggerApprovalNotification, getAllFormConfigs, getFormConfigByTitle, submitEvaluationData, updateLayerStatus, ensureWorkflowColumns, getSharePointChoices, getFilteredListChoices } from "../../utils/formBuilderSP";
+import { pdfAttachment } from "../../utils/pdfAttachment";
 import PublicSubmissionLinkRow from "./PublicSubmissionLinkRow";
 import { SignatureCapture } from "../../utils/signatureCapture";
 import { createSpClient } from "../../utils/sharepointClient";
@@ -1922,13 +1923,16 @@ export default function ApprovalDashboard() {
       }
 
       let pdfUrl: string | undefined;
+      let outcomePdf: WorkflowEmailAttachment | undefined;
       if (isFinal) {
         try {
           const pdfData = await loadPdfData(selectedItem, token);
           if (pdfData) {
             pdfData.meta.formStatus = "completed";
             const { generateAndStorePdf } = await import("../../utils/generateFormPdf");
-            pdfUrl = await generateAndStorePdf(token, selectedItem.Title, selectedItem.Id, pdfData);
+            pdfUrl = await generateAndStorePdf(token, selectedItem.Title, selectedItem.Id, pdfData, {
+              onGeneratedBlob: async (blob) => { outcomePdf = await pdfAttachment(blob, selectedItem.Title, selectedItem.Id).catch(() => undefined); },
+            });
           }
         } catch {
           // Keep the workflow moving even if PDF generation is unavailable.
@@ -1948,6 +1952,7 @@ export default function ApprovalDashboard() {
         ...(nextLayerConfig?.layerNumber ? { nextLayerNumber: nextLayerConfig.layerNumber } : {}),
         ...(nextLayerConfig?.type === "evaluation" ? { nextEmailSchedule: nextLayerConfig.emailSchedule } : {}),
         pdfUrl,
+        ...(outcomePdf ? { outcomeAttachments: [outcomePdf] } : {}),
       });
 
       // Update local state — advance CurrentLayer so item type re-computes correctly
@@ -3190,13 +3195,16 @@ export default function ApprovalDashboard() {
 
       // For terminal states, generate PDF first so we can include the link in the email
       let pdfUrl: string | undefined;
+      let outcomePdf: WorkflowEmailAttachment | undefined;
       if (currentLayer >= totalLayers) {
         try {
           const pdfData = await loadPdfData(selectedItem, token);
           if (pdfData) {
             pdfData.meta.formStatus = "completed";
             const { generateAndStorePdf } = await import("../../utils/generateFormPdf");
-            pdfUrl = await generateAndStorePdf(token, selectedItem.Title, selectedItem.Id, pdfData);
+            pdfUrl = await generateAndStorePdf(token, selectedItem.Title, selectedItem.Id, pdfData, {
+              onGeneratedBlob: async (blob) => { outcomePdf = await pdfAttachment(blob, selectedItem.Title, selectedItem.Id).catch(() => undefined); },
+            });
           }
         } catch {
           // Keep the workflow moving even if PDF generation is unavailable.
@@ -3217,6 +3225,7 @@ export default function ApprovalDashboard() {
         ...(nextLayer?.layerNumber ? { nextLayerNumber: nextLayer.layerNumber } : {}),
         ...(nextLayer?.type === "evaluation" ? { nextEmailSchedule: nextLayer.emailSchedule } : {}),
         pdfUrl,
+        ...(outcomePdf ? { outcomeAttachments: [outcomePdf] } : {}),
       });
 
       // Update local list (keep item with new status instead of removing)
@@ -3265,12 +3274,15 @@ export default function ApprovalDashboard() {
 
       // Generate PDF after writing all terminal layer statuses so the chain is accurate.
       let pdfUrl: string | undefined;
+      let outcomePdf: WorkflowEmailAttachment | undefined;
       try {
         const pdfData = await loadPdfData(selectedItem, token);
         if (pdfData) {
           pdfData.meta.formStatus = "rejected";
           const { generateAndStorePdf } = await import("../../utils/generateFormPdf");
-          pdfUrl = await generateAndStorePdf(token, selectedItem.Title, selectedItem.Id, pdfData);
+          pdfUrl = await generateAndStorePdf(token, selectedItem.Title, selectedItem.Id, pdfData, {
+              onGeneratedBlob: async (blob) => { outcomePdf = await pdfAttachment(blob, selectedItem.Title, selectedItem.Id).catch(() => undefined); },
+            });
         }
       } catch {
         // Keep the workflow moving even if PDF generation is unavailable.
@@ -3284,6 +3296,7 @@ export default function ApprovalDashboard() {
         totalLayers,
         action: "reject",
         pdfUrl,
+        ...(outcomePdf ? { outcomeAttachments: [outcomePdf] } : {}),
         rejectionReason: reason,
         decidedBy: accounts[0]?.name || "",
       });

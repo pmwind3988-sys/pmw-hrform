@@ -12,7 +12,8 @@ import { useNativeForm } from "../native/useNativeForm";
 import "../native/native-form.css";
 
 import { getFormConfigByTitle, spGet, triggerApprovalNotification } from "../utils/formBuilderSP";
-import type { MatrixColumnDef, WorkflowEmailAttachment } from "../utils/formBuilderSP";
+import type { MatrixColumnDef } from "../utils/formBuilderSP";
+import { pdfAttachment } from "../utils/pdfAttachment";
 import { normalizeLayerStatus } from "../utils/statusConstants";
 import { buildSurveyJson } from "../utils/FormBuilderEngine";
 import type { LayerConfigItem, EvaluationDataEntry, EvaluationLayerConfig, FormBuilderField } from "../types";
@@ -165,21 +166,6 @@ async function loadPdfAndGenerate(token: string, listTitle: string, responseItem
 
 type GeneratedPdf = { pdfUrl?: string; blob?: Blob };
 
-// The completed PDF rides on the submitter's email as an attachment. Above this
-// size only the link is sent: /api/send-email runs on a Vercel function whose
-// request body caps at ~4.5 MB, and base64 grows the file by a third.
-const MAX_ATTACHED_PDF_BYTES = 3 * 1024 * 1024;
-
-async function pdfAttachment(blob: Blob | undefined, formTitle: string, responseItemId: number): Promise<WorkflowEmailAttachment | undefined> {
-  if (!blob || blob.size === 0 || blob.size > MAX_ATTACHED_PDF_BYTES) return undefined;
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  const safeTitle = formTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "submission";
-  return { name: `${safeTitle}_${responseItemId}.pdf`, contentType: "application/pdf", contentBytes: btoa(binary) };
-}
 
 type AuthState = "checking" | "authorized" | "unauthorized" | "error";
 type ActionState = "idle" | "submitting" | "success" | "error";
