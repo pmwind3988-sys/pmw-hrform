@@ -218,3 +218,15 @@ describe("groupEmailSchedule", () => {
     expect(sendingRunAt("nonsense")).toBeNull();
   });
 });
+
+describe("matchesRecipient", () => {
+  it("matches part of any address, ignoring case, and everything when blank", async () => {
+    const { matchesRecipient } = await import("../emailScheduleOverview");
+    const entry = { recipient: "Ali@pmw.com; wrong.addr@pmw.con" };
+    expect(matchesRecipient(entry, "")).toBe(true);
+    expect(matchesRecipient(entry, " WRONG.ADDR ")).toBe(true);
+    expect(matchesRecipient(entry, "ali@")).toBe(true);
+    expect(matchesRecipient(entry, "siti")).toBe(false);
+    expect(matchesRecipient({ recipient: "" }, "a")).toBe(false);
+  });
+});

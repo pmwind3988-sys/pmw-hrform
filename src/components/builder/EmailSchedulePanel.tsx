@@ -16,6 +16,7 @@ import {
   emailScheduleLabel,
   groupEmailSchedule,
   isUpcoming,
+  matchesRecipient,
   nextDigestRunAt,
   type EmailScheduleEntry,
   type EmailScheduleGroup,
@@ -127,7 +128,9 @@ export default function EmailSchedulePanel({
   const [rescheduleAt, setRescheduleAt] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
-  const matching = entries.filter(VIEW_MATCHES[view]);
+  const [recipientQuery, setRecipientQuery] = useState("");
+  const forRecipient = entries.filter((entry) => matchesRecipient(entry, recipientQuery));
+  const matching = forRecipient.filter(VIEW_MATCHES[view]);
   // Upcoming reads as a calendar: the next run first, then each later date in turn.
   const rows = sort !== "default"
     ? [...matching].sort(SORTERS[sort])
@@ -154,7 +157,7 @@ export default function EmailSchedulePanel({
   const isPickable = (entry: EmailScheduleEntry) => entry.selectable || entry.assignable;
   const pickedEntries = entries.filter((entry) => picked.has(entry.key) && entry.selectable);
   const pickedAssignable = entries.filter((entry) => picked.has(entry.key) && entry.assignable);
-  const counts = (filter: ViewFilter) => entries.filter(VIEW_MATCHES[filter]).length;
+  const counts = (filter: ViewFilter) => forRecipient.filter(VIEW_MATCHES[filter]).length;
   const pickableRows = rows.filter(isPickable);
   const pickedInView = pickableRows.filter((entry) => picked.has(entry.key)).length;
   const allInViewPicked = pickableRows.length > 0 && pickedInView === pickableRows.length;
@@ -374,6 +377,16 @@ export default function EmailSchedulePanel({
                 ))}
               </Select>
             </FormControl>
+            <TextField
+              size="small"
+              type="search"
+              label="Recipient"
+              placeholder="Address or part of it"
+              value={recipientQuery}
+              onChange={(event) => setRecipientQuery(event.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }}
+              sx={{ width: 210 }}
+            />
             <FormControl size="small" sx={{ minWidth: 150 }}>
               <InputLabel id="email-schedule-sort">Sort by</InputLabel>
               <Select
@@ -480,9 +493,9 @@ export default function EmailSchedulePanel({
           getKey={(row) => row.kind === "group" ? row.group.key : `${row.child ? "in::" : ""}${row.entry.key}`}
           onSelect={(row) => { if (row.kind === "group") toggleGroup(row.group); }}
           onOpen={(row) => { if (row.kind === "entry") onOpen(row.entry); }}
-          pageResetKey={`${view}:${lines.length}:${lines[0] ? (lines[0].kind === "group" ? lines[0].group.key : lines[0].entry.key) : ""}`}
+          pageResetKey={`${view}:${recipientQuery}:${lines.length}:${lines[0] ? (lines[0].kind === "group" ? lines[0].group.key : lines[0].entry.key) : ""}`}
           getRowSx={(row) => row.kind === "entry" && row.child ? { backgroundColor: editorial.skySoft } : undefined}
-          emptyText={view === "attention" ? "Nothing has failed." : view === "noreviewer" ? "Every scheduled email has someone to go to." : "Nothing here among the loaded submissions."}
+          emptyText={recipientQuery.trim() ? `No email in this view goes to "${recipientQuery.trim()}".` : view === "attention" ? "Nothing has failed." : view === "noreviewer" ? "Every scheduled email has someone to go to." : "Nothing here among the loaded submissions."}
           minWidth={900}
           pageSize={25}
         />

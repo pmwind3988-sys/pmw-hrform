@@ -418,3 +418,14 @@ export async function resendUnansweredBundled(
     skipped: Array.isArray(json.skipped) ? json.skipped : [],
   };
 }
+
+/**
+ * Whether an email goes to an address containing `query` (case ignored, any of
+ * its addresses). A blank query matches everything. Lets HR find every email
+ * that failed because one address was wrong.
+ */
+export function matchesRecipient(entry: Pick<EmailScheduleEntry, "recipient">, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return String(entry.recipient || "").toLowerCase().includes(needle);
+}
