@@ -22,11 +22,6 @@ import {
   Chip,
   CircularProgress,
   Container,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogContentText,
-  DialogTitle,
   IconButton,
   InputAdornment,
   ListItemIcon,
@@ -97,6 +92,8 @@ import type { DirectoryScanPlan, ScanProposal } from "../utils/directoryScan";
 import { findDirectoryProblems, traceApprovalChain } from "../utils/approvalDirectoryHealth";
 import ChainTraceView from "../components/routing/ChainTraceView";
 import DirectoryPersonDialog from "../components/routing/DirectoryPersonDialog";
+import RemovePersonDialog from "../components/routing/RemovePersonDialog";
+import { approverStatus, handoverMoves, handoverOf, handoverProblem, switchOffNotice } from "../utils/approverHandover";
 import { orgKey } from "../utils/orgDirectory";
 import { loadCompanies, loadDepartments } from "../utils/orgDirectorySP";
 import DirectoryImportDialog, { type DirectoryImportProgress } from "../components/routing/DirectoryImportDialog";
@@ -305,6 +302,8 @@ export default function AdminRoutingPage() {
     [rows, traceEmail],
   );
 
+  const statusOfApprover = useMemo(() => approverStatus(rows), [rows]);
+
   const nameByEmail = useMemo(() => {
     const map = new Map<string, string>();
     for (const row of rows) map.set(directoryEmailKey(row.personEmail), row.personName || row.personEmail);
@@ -350,6 +349,16 @@ export default function AdminRoutingPage() {
             note += ` ${moved.length} ${moved.length === 1 ? "person" : "people"} below them moved with it.`;
           }
         }
+        if (previous?.isActive && !input.isActive) {
+          // Matched on the old address, which is what these rows still hold.
+          const notice = switchOffNotice(rows, {
+            ...previous,
+            personName: input.personName || input.personEmail,
+            approverEmail: input.approverEmail,
+            confirmed: previous.confirmed || confirm,
+          });
+          if (notice) note += ` ${notice}`;
+        }
       }
       setEditorOpen(false);
       setSnackbar({ message: note, severity: "success" });
@@ -361,17 +370,52 @@ export default function AdminRoutingPage() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!token || !deleteTarget?.id) return;
+  /**
+   * Hands the people below somebody to their new approver, then removes them.
+   *
+   * In that order, and only when every move worked: the row being removed is
+   * the only record of who was above it, so it stays until nobody needs it.
+   */
+  const handleDelete = async (person: ApprovalDirectoryRow, newApprover: string) => {
+    if (!token || !columns || person.id === undefined) return;
     setDeleting(true);
     try {
-      await deleteApprovalDirectoryRow(token, deleteTarget.id);
+      // Read again first: somebody may have been put under them since the page loaded.
+      const fresh = (await loadApprovalDirectory(token)).rows;
+      const current = fresh.find((row) => row.id === person.id);
+      if (!current) throw new Error("They have already been removed.");
+      const handover = handoverOf(fresh, current);
+      const problem = handover.people.length > 0 ? handoverProblem(fresh, current, newApprover) : "";
+      if (problem) throw new Error(`The directory has changed since this page loaded. ${problem}`);
+
+      const moves = handoverMoves(handover, newApprover);
+      let failed = 0;
+      for (const move of moves) {
+        try {
+          await updateDirectoryApproverEmail(token, move.id, move.approverEmail, columns);
+        } catch {
+          failed++;
+        }
+      }
+      if (failed > 0) {
+        throw new Error(
+          `${failed} of ${moves.length} people below them could not be moved, so nobody was removed. Try again.`,
+        );
+      }
+
+      await deleteApprovalDirectoryRow(token, person.id);
       setDeleteTarget(null);
-      setSnackbar({ message: "Person removed.", severity: "success" });
-      await load(token);
+      const taker = nameByEmail.get(directoryEmailKey(newApprover)) ?? newApprover.trim();
+      setSnackbar({
+        message: moves.length > 0
+          ? `Person removed. ${moves.length} ${moves.length === 1 ? "person" : "people"} below them moved to ${taker}.`
+          : "Person removed.",
+        severity: "success",
+      });
     } catch (error) {
       setSnackbar({ message: errorMessage(error, "Could not remove that person."), severity: "error" });
     } finally {
+      await load(token);
       setDeleting(false);
     }
   };
@@ -942,6 +986,11 @@ export default function AdminRoutingPage() {
                                 </Tooltip>
                               )
                               : <em style={{ color: editorial.softMuted }}>top of the line</em>}
+                            {statusOfApprover(row) && (
+                              <Typography sx={{ ...siType.subtext, color: editorial.warning, fontWeight: 600 }}>
+                                {statusOfApprover(row)}
+                              </Typography>
+                            )}
                             {parseEmailList(row.delegateEmails ?? "").length > 0 && (
                               <Typography sx={{ ...siType.subtext, color: editorial.pmwBlue, fontWeight: 600 }}>
                                 On their behalf: {parseEmailList(row.delegateEmails ?? "")
@@ -1132,26 +1181,13 @@ export default function AdminRoutingPage() {
         onApply={(proposals) => void handleApplyScan(proposals)}
       />
 
-      <Dialog open={!!deleteTarget} onClose={deleting ? undefined : () => setDeleteTarget(null)}>
-        <DialogTitle sx={{ fontWeight: 700 }}>Remove this person?</DialogTitle>
-        <DialogContent>
-          <DialogContentText sx={{ fontSize: "0.875rem" }}>
-            {deleteTarget?.personName || deleteTarget?.personEmail} will be taken out of the directory.
-            Anybody who reports to them keeps sending requests to their old address until you point them somewhere else.
-            <br /><br />
-            For somebody who has left, switch them off instead: requests from the people below them then go to
-            whoever is above them.
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions sx={{ px: 3, py: 2 }}>
-          <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
-            Cancel
-          </Button>
-          <Button color="error" variant="contained" onClick={() => void handleDelete()} disabled={deleting}>
-            {deleting ? "Removing..." : "Remove"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <RemovePersonDialog
+        person={deleteTarget}
+        rows={rows}
+        removing={deleting}
+        onClose={() => setDeleteTarget(null)}
+        onRemove={(person, newApprover) => void handleDelete(person, newApprover)}
+      />
 
       <Snackbar
         open={!!snackbar}

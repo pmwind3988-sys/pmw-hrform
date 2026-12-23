@@ -25,6 +25,7 @@ import {
 } from "@mui/material";
 import { editorial } from "../../theme/editorial";
 import { traceApprovalChain } from "../../utils/approvalDirectoryHealth";
+import { switchOffNotice } from "../../utils/approverHandover";
 import {
   EMPTY_APPROVAL_DIRECTORY_INPUT,
   dependentsOf,
@@ -210,6 +211,16 @@ export default function DirectoryPersonDialog({
     return traceApprovalChain(merged, input.personEmail);
   }, [input, rows, editing, needsReview, confirm]);
 
+  /** What switching them off means for the people below, before it is saved. */
+  const offNotice = editing && !input.isActive
+    ? switchOffNotice(rows, {
+      ...editing,
+      personName: input.personName || input.personEmail,
+      approverEmail: input.approverEmail,
+      confirmed: !needsReview || confirm,
+    })
+    : "";
+
   /** Whether the list has somewhere to put this field at all. */
   const has = (key: keyof DirectoryColumnMap): boolean => !columns || !!columns[key];
 
@@ -343,6 +354,8 @@ export default function DirectoryPersonDialog({
               )}
             />
           )}
+
+          {offNotice && <Alert severity="info">{offNotice}</Alert>}
 
           {needsReview && (
             <FormControlLabel
