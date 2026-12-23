@@ -288,6 +288,7 @@ function serverPorts(
           },
           expandDistributionList: watch((_layer: ResolvableLayer, address: string) => expandDistributionList(token, address)),
           lookupPerson: watch(directory.lookupPerson),
+          lookupSwitchedOff: watch(directory.lookupSwitchedOff),
           // As at submission: a public link's chain starts from the employee on the form.
           lookupSubject: watch((data: Record<string, unknown>) => directory.lookupSubject(data, workflow.layerConfig)),
           lookupRoleHolder: watch(directory.lookupRoleHolder),
@@ -324,6 +325,7 @@ function serverPorts(
       };
     },
     lookupPerson: directory.lookupPerson,
+    lookupSwitchedOff: directory.lookupSwitchedOff,
     paperMailbox: resolveManualPaperAddress().trim().toLowerCase(),
   };
 }

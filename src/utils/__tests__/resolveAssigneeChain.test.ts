@@ -347,3 +347,58 @@ describe("a submitter with no email of their own", () => {
     expect(result.parked?.reason).toContain("nobody above them");
   });
 });
+
+describe("a switched-off approver", () => {
+  /** The usual org, with some people switched off: unlisted to `lookupPerson`, as the real readers have it. */
+  function withSwitchedOff(emails: string[], org: Record<string, OrgRow> = ORG): AssigneeResolverPorts {
+    const active = Object.fromEntries(Object.entries(org).filter(([email]) => !emails.includes(email)));
+    return {
+      ...directory(active),
+      lookupSwitchedOff: async (email) => {
+        const key = email.toLowerCase();
+        return emails.includes(key) && org[key] ? { email: key, ...org[key] } : null;
+      },
+    };
+  }
+  const fromAli = { context: { submitterEmail: "ali@pmw.com" } };
+
+  it("is skipped, and the request goes to the person above them", async () => {
+    const result = await resolveLayerAssignee(chain(), {}, withSwitchedOff(["siti@pmw.com"]), fromAli);
+    expect(result.emails).toEqual(["raj@pmw.com"]);
+    expect(result.name).toBe("Raj");
+    expect(result.explanation).toContain("Skipped Siti, who is switched off.");
+  });
+
+  it("is skipped several in a row", async () => {
+    const result = await resolveLayerAssignee(chain(), {}, withSwitchedOff(["siti@pmw.com", "raj@pmw.com"]), fromAli);
+    expect(result.email).toBe("ceo@pmw.com");
+    expect(result.explanation).toContain("Skipped Siti and Raj, who are switched off.");
+  });
+
+  it("does not use up a step, so a second-level sign-off is a different person from the first", async () => {
+    const result = await resolveLayerAssignee(chain({ hops: 2 }), {}, withSwitchedOff(["siti@pmw.com"]), fromAli);
+    expect(result.email).toBe("ceo@pmw.com");
+  });
+
+  it("parks for HR when nobody is above them", async () => {
+    const result = await resolveLayerAssignee(chain(), {}, withSwitchedOff(["ceo@pmw.com"]), {
+      context: { submitterEmail: "raj@pmw.com" },
+    });
+    expect(result.emails).toEqual([]);
+    expect(result.parked?.reason).toContain("Wong is switched off");
+  });
+
+  it("uses the step's fallback when nobody is above them", async () => {
+    const layer = chain({ fallback: { mode: "fixed", email: "hr@pmw.com" } });
+    const result = await resolveLayerAssignee(layer, {}, withSwitchedOff(["ceo@pmw.com"]), {
+      context: { submitterEmail: "raj@pmw.com" },
+    });
+    expect(result.email).toBe("hr@pmw.com");
+  });
+
+  it("parks when skipping them leads back to the submitter", async () => {
+    const org = { ...ORG, "siti@pmw.com": { ...ORG["siti@pmw.com"], approverEmail: "ali@pmw.com" } };
+    const result = await resolveLayerAssignee(chain(), {}, withSwitchedOff(["siti@pmw.com"], org), fromAli);
+    expect(result.parked?.reason).toContain("loops back");
+  });
+});

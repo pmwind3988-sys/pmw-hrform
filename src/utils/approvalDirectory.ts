@@ -498,6 +498,8 @@ export function createApprovalDirectoryReader(
   options: { layerConfig?: unknown } = {},
 ) {
   const people = new Map<string, ApprovalDirectoryRow | null>();
+  /** Rows `lookupPerson` read and left out because the person is switched off. */
+  const switchedOff = new Map<string, ApprovalDirectoryRow>();
   let routableRows: Promise<ApprovalDirectoryRow[]> | null = null;
   let columnsPromise: Promise<DirectoryColumnMap | null> | null = null;
 
@@ -522,12 +524,27 @@ export function createApprovalDirectoryReader(
     const map = await columns();
     const row = map
       ? await queryDirectory(token, map, `${map.personEmail} eq '${escapeODataString(key)}'`, 2)
-        .then((matches) => matches.find(isRoutableRow) ?? null)
+        .then((matches) => {
+          const off = matches.find((match) => !match.isActive);
+          if (off) switchedOff.set(key, off);
+          return matches.find(isRoutableRow) ?? null;
+        })
         .catch(() => null)
       : null;
 
     people.set(key, row);
     return row;
+  }
+
+  /**
+   * Somebody switched off, so routing can pass them by and use whoever is above
+   * them. An unconfirmed row's approver is a guess, so it is not handed on.
+   */
+  async function lookupSwitchedOff(email: string): Promise<ApprovalDirectoryRow | null> {
+    if (await lookupPerson(email)) return null;
+    const row = switchedOff.get(directoryEmailKey(email));
+    if (!row) return null;
+    return row.confirmed ? row : { ...row, approverEmail: "" };
   }
 
   async function lookupRoleHolder(
@@ -585,6 +602,10 @@ export function createApprovalDirectoryReader(
   return {
     lookupPerson: async (email: string) => {
       const row = await lookupPerson(email);
+      return row ? toPerson(row) : null;
+    },
+    lookupSwitchedOff: async (email: string) => {
+      const row = await lookupSwitchedOff(email);
       return row ? toPerson(row) : null;
     },
     /** The employee a submission is about, found from its answers; null when unknown. */

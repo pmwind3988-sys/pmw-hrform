@@ -141,6 +141,12 @@ export interface AssigneeResolverPorts {
    */
   lookupPerson?(email: string): Promise<DirectoryPerson | null>;
   /**
+   * The row of somebody `lookupPerson` leaves out because they are switched
+   * off, or null. It says who is above them, so a request can pass a leaver by
+   * instead of being sent to them. `approverEmail` is "" on an unconfirmed row.
+   */
+  lookupSwitchedOff?(email: string): Promise<DirectoryPerson | null>;
+  /**
    * The employee a submission is about, found from its own answers (staff
    * number, address, name), or null. Only asked when the submitter has no
    * address the directory knows — a public link, or a person whose row has a
@@ -279,8 +285,53 @@ function chainStart(
   return { email: usableIdentity(context.submitterEmail), description: "the submitter" };
 }
 
+/** "Skipped Siti, who is switched off.", or "" when nobody was. */
+export function describeSkipped(names: string[]): string {
+  if (names.length === 0) return "";
+  return `Skipped ${listNames(names)}, who ${names.length === 1 ? "is" : "are"} switched off.`;
+}
+
+/**
+ * The first person from `email` upwards who is not switched off.
+ *
+ * Someone who is simply not listed is not switched off, and is returned as they
+ * are: the top of a line often has no row. `seen` holds the addresses (lower
+ * case) already on the line and is added to, so a loop ends the walk.
+ */
+export async function passSwitchedOff(
+  email: string,
+  ports: Pick<AssigneeResolverPorts, "lookupPerson" | "lookupSwitchedOff">,
+  seen: Set<string>,
+): Promise<
+  // Every property is on both members for the reason given at `walkChain`.
+  | { ok: true; email: string; person: DirectoryPerson | null; skipped: string[]; reason?: undefined }
+  | { ok: false; email: string; person?: undefined; skipped: string[]; reason: string }
+> {
+  const skipped: string[] = [];
+  let current = email;
+  for (;;) {
+    if (seen.has(current.toLowerCase())) {
+      return { ok: false, email: current, skipped, reason: `the approval line loops back to ${current}` };
+    }
+    seen.add(current.toLowerCase());
+    const person = ports.lookupPerson ? await ports.lookupPerson(current) : null;
+    const off = !person && ports.lookupSwitchedOff ? await ports.lookupSwitchedOff(current) : null;
+    if (!off) return { ok: true, email: current, person, skipped };
+    const who = off.name || current;
+    skipped.push(who);
+    const above = off.approverEmail.trim();
+    if (!above) {
+      return { ok: false, email: current, skipped, reason: `${who} is switched off, with no confirmed approver above them` };
+    }
+    current = above;
+  }
+}
+
 /**
  * Walks the reporting line `hops` steps up from `startEmail`.
+ *
+ * A switched-off approver is passed by without using up a step, as though the
+ * people below them reported to whoever is above.
  *
  * Stops early — and says so — on three conditions the directory will eventually
  * hit in practice: a person who is not listed, a person with no approver (the
@@ -305,8 +356,8 @@ async function walkChain(
     successful branch still cannot carry a reason, because `undefined` is the
     only value its type admits.
   */
-  | { ok: true; person: DirectoryPerson; trail: string[]; reason?: undefined }
-  | { ok: false; person?: undefined; reason: string; trail: string[] }
+  | { ok: true; person: DirectoryPerson; trail: string[]; skipped: string[]; reason?: undefined }
+  | { ok: false; person?: undefined; reason: string; trail: string[]; skipped?: undefined }
 > {
   const lookupPerson = ports.lookupPerson;
   if (!lookupPerson) return { ok: false, reason: "the approval directory is not available here", trail: [] };
@@ -314,6 +365,7 @@ async function walkChain(
   const submitter = (options.submitterEmail ?? "").trim().toLowerCase();
   const seen = new Set<string>([startEmail.toLowerCase()]);
   const trail: string[] = [startEmail];
+  const skipped: string[] = [];
   let current = startEmail;
   let resolved: DirectoryPerson | null = null;
 
@@ -325,18 +377,20 @@ async function walkChain(
     if (!person) {
       return { ok: false, reason: `${current} is not in the approval directory`, trail };
     }
-    const next = person.approverEmail.trim();
-    if (!next) {
+    const approver = person.approverEmail.trim();
+    if (!approver) {
       return { ok: false, reason: `${person.name || current} has nobody above them in the directory`, trail };
     }
-    if (seen.has(next.toLowerCase())) {
-      return { ok: false, reason: `the approval line loops back to ${next}`, trail: [...trail, next] };
-    }
-    seen.add(next.toLowerCase());
+    const passed = await passSwitchedOff(approver, ports, seen);
+    skipped.push(...passed.skipped);
+    const next = passed.email;
     trail.push(next);
+    if (!passed.ok) {
+      return { ok: false, reason: passed.reason ?? "the approval line could not be followed", trail };
+    }
 
     const reachedRequestedHop = step + 1 >= ceiling;
-    const listed = await lookupPerson(next);
+    const listed = passed.person ?? null;
     // The row says who approves this person, and that is the answer. The
     // approver need not be listed themselves — the top of a line often is not —
     // so on the requested hop an unlisted address still routes. An intermediate
@@ -355,7 +409,7 @@ async function walkChain(
     // themselves — the "approved by their own submission" case.
     const landedOnSubmitter = options.skipSelf && submitter && next.toLowerCase() === submitter;
     if (reachedRequestedHop && !landedOnSubmitter) {
-      return { ok: true, person: nextPerson, trail };
+      return { ok: true, person: nextPerson, trail, skipped };
     }
   }
 
@@ -460,10 +514,11 @@ async function resolveChain(
     return parked(`${label} resolved to "${walked.person.email}", which is not a valid email address.`);
   }
 
+  const skipNote = describeSkipped(walked.skipped);
   return {
     ...toResolvedActors(walked.person.email, walked.person.name),
     explanation: `Followed the approval line from ${start.description}: ${walked.trail.join(" → ")}.`
-      + ` Resolved to ${describePerson(walked.person)}.`,
+      + `${skipNote ? ` ${skipNote}` : ""} Resolved to ${describePerson(walked.person)}.`,
   };
 }
 

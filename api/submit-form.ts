@@ -1258,6 +1258,7 @@ async function resolveLayerAssignee(
         ),
       expandDistributionList: (_target, address) => expandDistributionList(token, address),
       lookupPerson: directory.lookupPerson,
+      lookupSwitchedOff: directory.lookupSwitchedOff,
       lookupSubject: directory.lookupSubject,
       lookupRoleHolder: directory.lookupRoleHolder,
     },

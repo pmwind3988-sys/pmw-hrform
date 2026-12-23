@@ -6,7 +6,9 @@
 import { classifyLayerRouting, findDirectoryPerson, type LayerRoutingVerdict } from "./routingCheck.js";
 import {
   addStandIns,
+  describeSkipped,
   isDeferredAssignee,
+  passSwitchedOff,
   stripFieldReference,
   valueToText,
   type DirectoryPerson,
@@ -33,6 +35,8 @@ export interface RoutingInspectPorts {
   /** What is needed to find the employee a public-link submission is about. */
   loadSubjectDirectory(): Promise<SubjectDirectory>;
   lookupPerson(email: string): Promise<DirectoryPerson | null>;
+  /** As on the shared resolver: a switched-off person's row, so they can be passed by. */
+  lookupSwitchedOff?(email: string): Promise<DirectoryPerson | null>;
   /** Dedicated manual-paper address, lower-cased, or "". */
   paperMailbox: string;
 }
@@ -164,14 +168,23 @@ async function routeFromFormSubject(item: Record<string, unknown>, ports: Routin
   if (!person) {
     return none("The employee on the form is not in the Approval Directory (checked staff number, email and name), so the routing page has no approver for them.");
   }
-  const approver = person.approverEmail.trim().toLowerCase();
-  if (!EMAIL_RE.test(approver)) {
+  const named = person.approverEmail.trim().toLowerCase();
+  if (!EMAIL_RE.test(named)) {
     return none(`${person.personName || person.personEmail} has no approver on the routing page.`);
   }
+  const passed = await passSwitchedOff(named, ports, new Set([person.personEmail.trim().toLowerCase()].filter(Boolean)));
+  if (!passed.ok) {
+    return none(`The routing page has no approver for ${person.personName || person.personEmail}: ${passed.reason ?? "the approval line could not be followed"}.`);
+  }
+  const approver = passed.email.trim().toLowerCase();
+  if (!EMAIL_RE.test(approver)) {
+    return none(`The routing page names "${passed.email}" as an approver, which is not a valid email address.`);
+  }
+  const skipNote = describeSkipped(passed.skipped);
   return {
     routed: [approver],
     routedPrimary: approver,
-    how: `Routing page (Approval Directory): ${person.personName || person.personEmail}${person.employeeId ? ` (${person.employeeId})` : ""}, taken from the form's answers, is approved by ${approver}.`,
+    how: `Routing page (Approval Directory): ${person.personName || person.personEmail}${person.employeeId ? ` (${person.employeeId})` : ""}, taken from the form's answers, is approved by ${approver}.${skipNote ? ` ${skipNote}` : ""}`,
     standInType: "user",
   };
 }

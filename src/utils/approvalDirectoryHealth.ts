@@ -11,7 +11,7 @@
  * stopping conditions, same hop ceiling. A trace that disagreed with what
  * actually happens at submission would be worse than no trace at all.
  */
-import { MAX_CHAIN_HOPS } from "./resolveAssignee";
+import { MAX_CHAIN_HOPS, describeSkipped } from "./resolveAssignee";
 import { directoryEmailKey, type ApprovalDirectoryRow } from "./approvalDirectorySchema";
 
 export interface ChainStep {
@@ -91,15 +91,20 @@ export function traceApprovalChain(rows: ApprovalDirectoryRow[], startEmail: str
 
   const steps: ChainStep[] = [toStep(start)];
   const seen = new Set<string>([directoryEmailKey(start.personEmail)]);
+  const skipped: string[] = [];
+  const withSkipped = (summary: string): string =>
+    [summary, describeSkipped(skipped).replace(/^Skipped/, "Skips")].filter(Boolean).join(" ");
   let current = start;
+  // Set while passing by a switched-off approver: whoever is above them.
+  let above: string | null = null;
 
-  for (let hop = 0; hop < MAX_CHAIN_HOPS; hop++) {
-    const nextEmail = current.approverEmail.trim();
+  for (let hop = 0; hop < MAX_CHAIN_HOPS;) {
+    const nextEmail: string = above ?? current.approverEmail.trim();
     if (!nextEmail) {
       return {
         steps,
         stoppedBecause: "top-of-line",
-        summary: `Ends at ${describe(steps[steps.length - 1])}, who has nobody above them.`,
+        summary: withSkipped(`Ends at ${describe(steps[steps.length - 1])}, who has nobody above them.`),
       };
     }
 
@@ -108,7 +113,7 @@ export function traceApprovalChain(rows: ApprovalDirectoryRow[], startEmail: str
       return {
         steps,
         stoppedBecause: "loop",
-        summary: `The line loops back to ${nextEmail}. Approvals following it would never finish — fix one of these rows.`,
+        summary: withSkipped(`The line loops back to ${nextEmail}. Approvals following it would never finish — fix one of these rows.`),
       };
     }
 
@@ -117,18 +122,26 @@ export function traceApprovalChain(rows: ApprovalDirectoryRow[], startEmail: str
       return {
         steps,
         stoppedBecause: "not-listed",
-        summary: `${describe(steps[steps.length - 1])} is approved by ${nextEmail}, who is not in the directory. Add them to continue the line.`,
+        summary: withSkipped(`${describe(steps[steps.length - 1])} is approved by ${nextEmail}, who is not in the directory. Add them to continue the line.`),
       };
     }
+    seen.add(nextKey);
     if (!next.isActive) {
-      return {
-        steps,
-        stoppedBecause: "inactive",
-        summary: `${describe(steps[steps.length - 1])} is approved by ${nextEmail}, who is switched off. Point them at somebody active.`,
-      };
+      // Passed by without using up a step. An unconfirmed approver is a guess.
+      above = next.confirmed ? next.approverEmail.trim() : "";
+      if (!above) {
+        return {
+          steps,
+          stoppedBecause: "inactive",
+          summary: withSkipped(`${describe(steps[steps.length - 1])} is approved by ${nextEmail}, who is switched off with no confirmed approver above them. Point them at somebody active.`),
+        };
+      }
+      skipped.push(next.personName || nextEmail);
+      continue;
     }
 
-    seen.add(nextKey);
+    above = null;
+    hop++;
     steps.push(toStep(next));
     current = next;
   }
@@ -136,7 +149,7 @@ export function traceApprovalChain(rows: ApprovalDirectoryRow[], startEmail: str
   return {
     steps,
     stoppedBecause: "hop-limit",
-    summary: `The line is longer than ${MAX_CHAIN_HOPS} steps, which is further than any approval will walk.`,
+    summary: withSkipped(`The line is longer than ${MAX_CHAIN_HOPS} steps, which is further than any approval will walk.`),
   };
 }
 
@@ -224,6 +237,7 @@ export function findDirectoryProblems(rows: ApprovalDirectoryRow[]): DirectoryPr
       continue;
     }
 
+    const trace = traceApprovalChain(rows, row.personEmail);
     const target = byEmail.get(directoryEmailKey(approver));
     if (!target) {
       problems.push({
@@ -235,16 +249,18 @@ export function findDirectoryProblems(rows: ApprovalDirectoryRow[]): DirectoryPr
       continue;
     }
     if (!target.isActive) {
+      const reached = trace.steps[1]?.email;
       problems.push({
         kind: "approver-inactive",
         personEmail: row.personEmail,
-        message: `${row.personName || row.personEmail} is approved by ${approver}, who is switched off.`,
-        blocking: true,
+        message: reached
+          ? `${row.personName || row.personEmail} is approved by ${approver}, who is switched off. Their requests go to ${reached} instead.`
+          : `${row.personName || row.personEmail} is approved by ${approver}, who is switched off. ${trace.summary}`,
+        blocking: !reached,
       });
       continue;
     }
 
-    const trace = traceApprovalChain(rows, row.personEmail);
     if (trace.stoppedBecause === "loop" || trace.stoppedBecause === "hop-limit") {
       problems.push({
         kind: "loop",

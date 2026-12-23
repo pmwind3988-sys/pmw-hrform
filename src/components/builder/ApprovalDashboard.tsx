@@ -710,6 +710,7 @@ async function resolveLayerAssigneeEmail(
         resolveDepartmentApproverEmail(token, target as unknown as LayerConfigItem, data),
       expandDistributionList: (target) => expandLayerDistributionList(formSlug, target.layerNumber),
       lookupPerson: directory.lookupPerson,
+      lookupSwitchedOff: directory.lookupSwitchedOff,
       lookupSubject: directory.lookupSubject,
       lookupRoleHolder: directory.lookupRoleHolder,
     },
@@ -2333,6 +2334,7 @@ export default function ApprovalDashboard() {
   ): Promise<RoutingInspection> => {
     const configSource = itemLayerConfigsRef.current[getPendingItemKey(selectedItem as PendingItem)]
       || formLayerConfigsRef.current[selectedItem?.Title ?? ""];
+    const reader = createApprovalDirectoryReader(token ?? "");
     return inspectSharedLayerRouting(layer as InspectableLayer, rawItem, currentLayerNumber, {
       resolveLayer: (target, item) =>
         resolveLayerAssigneeEmail(token ?? "", target as unknown as LayerConfigItem, item, currentFormSlug()),
@@ -2352,7 +2354,8 @@ export default function ApprovalDashboard() {
           layerConfig: configSource,
         };
       },
-      lookupPerson: createApprovalDirectoryReader(token ?? "").lookupPerson,
+      lookupPerson: reader.lookupPerson,
+      lookupSwitchedOff: reader.lookupSwitchedOff,
       paperMailbox: CONFIGURED_MANUAL_PAPER_EMAIL,
     });
   };

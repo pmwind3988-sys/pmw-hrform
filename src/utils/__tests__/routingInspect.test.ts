@@ -327,3 +327,35 @@ describe("the src/ and api/ copies", () => {
     });
   }
 });
+
+describe("a public-link submission whose approver is switched off", () => {
+  const off = (approverEmail: string) => async (email: string) =>
+    email === "hod@pmw.com" ? person("hod@pmw.com", { approverEmail }) : null;
+
+  it("is compared with the person above them", async () => {
+    const { verdict, routedPrimary } = await inspectLayerRouting(deptLayer(), guestItem, 1, ports({
+      loadSubjectDirectory: subjectDirectory(),
+      lookupSwitchedOff: off("ceo@pmw.com"),
+    }));
+    expect(verdict.kind).toBe("mismatch");
+    expect(routedPrimary).toBe("ceo@pmw.com");
+    expect(verdict.how).toContain("Skipped hod, who is switched off.");
+  });
+
+  it("has no answer when nobody is above them", async () => {
+    const { verdict } = await inspectLayerRouting(deptLayer(), guestItem, 1, ports({
+      loadSubjectDirectory: subjectDirectory(),
+      lookupSwitchedOff: off(""),
+    }));
+    expect(verdict.kind).toBe("unresolved");
+    expect(verdict.note).toContain("switched off");
+  });
+
+  it("is a failed check, not an answer, when the directory cannot be read", async () => {
+    const { checkFailed } = await inspectLayerRouting(deptLayer(), guestItem, 1, ports({
+      loadSubjectDirectory: subjectDirectory(),
+      lookupSwitchedOff: async () => { throw new Error("Graph 503"); },
+    }));
+    expect(checkFailed).toContain("Graph 503");
+  });
+});

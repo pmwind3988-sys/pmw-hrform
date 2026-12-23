@@ -338,7 +338,7 @@ export default function DirectoryPersonDialog({
                 <Typography sx={{ fontSize: "0.845rem" }}>
                   {input.isActive
                     ? "Active — submissions can route to and from this person"
-                    : "Switched off — kept for history, but nothing new routes here"}
+                    : "Switched off — kept for history. Requests that follow the reporting line go to the person above them instead"}
                 </Typography>
               )}
             />

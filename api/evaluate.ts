@@ -263,6 +263,7 @@ async function resolveDeferredNextLayer(params: {
           ),
         expandDistributionList: (_target, address) => expandDistributionList(graphToken, address),
         lookupPerson: directory.lookupPerson,
+        lookupSwitchedOff: directory.lookupSwitchedOff,
         lookupRoleHolder: directory.lookupRoleHolder,
       },
       {

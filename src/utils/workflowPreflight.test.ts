@@ -320,3 +320,20 @@ describe("checkForm — email delivery and opening the step (nothing sent)", () 
     expect(failing.findings[0].message).toContain("Mailbox not found");
   });
 });
+
+describe("a switched-off approver", () => {
+  it("is skipped by the check, as it is at submission", async () => {
+    const layer = userLayer(1, "", { assignee: { type: "chain", startFrom: "submitter", value: "", hops: 1 } });
+    const step = await onlyStep(
+      form([layer]),
+      env({
+        directoryRows: [
+          person("ali@x.com", "gone@x.com"),
+          person("gone@x.com", "boss@x.com", { isActive: false }),
+          person("boss@x.com", ""),
+        ],
+      }),
+    );
+    expect(step.groups.filter((g) => g.outcome === "routed").map((g) => g.to)).toEqual([["boss@x.com"]]);
+  });
+});

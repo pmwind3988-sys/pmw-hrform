@@ -209,11 +209,13 @@ function surveyFields(surveyJson: unknown): Map<string, string[]> {
  * `createApprovalDirectoryReader`: only active, confirmed rows route, and a
  * role is matched on department and position.
  */
-function directoryPorts(rows: ApprovalDirectoryRow[]): Required<Pick<AssigneeResolverPorts, "lookupPerson" | "lookupSubject" | "lookupRoleHolder">> {
+function directoryPorts(rows: ApprovalDirectoryRow[]): Required<Pick<AssigneeResolverPorts, "lookupPerson" | "lookupSwitchedOff" | "lookupSubject" | "lookupRoleHolder">> {
   const byEmail = new Map<string, ApprovalDirectoryRow>();
+  const switchedOff = new Map<string, ApprovalDirectoryRow>();
   for (const row of rows) {
     const key = directoryEmailKey(row.personEmail);
     if (key && isRoutable(row) && !byEmail.has(key)) byEmail.set(key, row);
+    if (key && !row.isActive && !switchedOff.has(key)) switchedOff.set(key, row);
   }
   // SharePoint compares text without regard to case, so the lookups do too.
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -221,6 +223,11 @@ function directoryPorts(rows: ApprovalDirectoryRow[]): Required<Pick<AssigneeRes
     lookupPerson: async (email) => {
       const row = byEmail.get(directoryEmailKey(email));
       return row ? toPerson(row) : null;
+    },
+    lookupSwitchedOff: async (email) => {
+      const key = directoryEmailKey(email);
+      const row = byEmail.has(key) ? undefined : switchedOff.get(key);
+      return row ? toPerson(row.confirmed ? row : { ...row, approverEmail: "" }) : null;
     },
     // A check has no form answers to find an employee from.
     lookupSubject: async () => null,

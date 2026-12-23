@@ -75,6 +75,14 @@ describe("traceApprovalChain", () => {
     expect(trace.summary).toContain("switched off");
   });
 
+  it("skips a switched-off approver and carries on with the person above, as routing does", () => {
+    const org = ORG.map((row) => row.personEmail === "siti@pmw.com" ? { ...row, isActive: false } : row);
+    const trace = traceApprovalChain(org, "ali@pmw.com");
+    expect(formatChainTrace(trace)).toBe("ali → raj → ceo");
+    expect(trace.stoppedBecause).toBe("top-of-line");
+    expect(trace.summary).toContain("Skips siti, who is switched off.");
+  });
+
   it("reports a loop instead of walking it forever", () => {
     const looped = [person("a@pmw.com", "b@pmw.com"), person("b@pmw.com", "a@pmw.com")];
     const trace = traceApprovalChain(looped, "a@pmw.com");
@@ -139,6 +147,24 @@ describe("findDirectoryProblems", () => {
     ]);
     expect(problems.every((problem) => problem.kind === "loop")).toBe(true);
     expect(problems).toHaveLength(2);
+  });
+
+  it("mentions a switched-off approver without blocking when somebody is above them", () => {
+    const [problem] = findDirectoryProblems([
+      person("ali@pmw.com", "gone@pmw.com"),
+      person("gone@pmw.com", "raj@pmw.com", { isActive: false }),
+      person("raj@pmw.com", ""),
+    ]).filter((entry) => entry.kind === "approver-inactive");
+    expect(problem.blocking).toBe(false);
+    expect(problem.message).toContain("go to raj@pmw.com instead");
+  });
+
+  it("blocks on a switched-off approver with nobody above them", () => {
+    const [problem] = findDirectoryProblems([
+      person("ali@pmw.com", "gone@pmw.com"),
+      person("gone@pmw.com", "", { isActive: false }),
+    ]);
+    expect(problem).toMatchObject({ kind: "approver-inactive", blocking: true });
   });
 
   it("ignores rows that are switched off", () => {

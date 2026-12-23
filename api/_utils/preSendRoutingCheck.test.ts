@@ -36,7 +36,7 @@ const LAYERS = [
 ];
 
 /** Approval Directory rows by person: who approves them, and their stand-ins. */
-let directory: Record<string, { approver: string; delegates?: string }>;
+let directory: Record<string, { approver: string; delegates?: string; off?: boolean; unconfirmed?: boolean }>;
 let directoryFails = false;
 
 function directoryItems(filter: string | undefined) {
@@ -46,7 +46,7 @@ function directoryItems(filter: string | undefined) {
     .filter(([email]) => !wanted || email === wanted)
     .map(([email, row], index) => ({
       id: String(index + 1),
-      fields: { PersonEmail: email, PersonName: email.split("@")[0], ApproverEmail: row.approver, DelegateEmails: row.delegates ?? "" },
+      fields: { PersonEmail: email, PersonName: email.split("@")[0], ApproverEmail: row.approver, DelegateEmails: row.delegates ?? "", IsActive: !row.off, Confirmed: !row.unconfirmed },
     }));
   return rows;
 }
@@ -99,7 +99,7 @@ beforeEach(() => {
   });
   graph.getListColumns.mockImplementation(async () => {
     if (directoryFails) throw new Error("Graph GET 503: unavailable");
-    return ["PersonEmail", "PersonName", "ApproverEmail", "DelegateEmails"].map((name) => ({ name, displayName: name }));
+    return ["PersonEmail", "PersonName", "ApproverEmail", "DelegateEmails", "IsActive", "Confirmed"].map((name) => ({ name, displayName: name }));
   });
   graph.queryListItems.mockImplementation(async (_t: string, _list: string, options?: { filter?: string }) => directoryItems(options?.filter));
 });
@@ -133,6 +133,17 @@ describe("checkBeforeSend", () => {
       { outcome: "corrected", saved: ["old.hod@pmw.com"], routed: ["hod@pmw.com"] },
     ]);
     expect(result.fields.L2_Email).toBe("hod@pmw.com");
+  });
+
+  it("moves a step waiting on a switched-off person to whoever is above them", async () => {
+    directory["hod@pmw.com"] = { approver: "ceo@pmw.com", off: true };
+    directory["ceo@pmw.com"] = { approver: "" };
+    expect(await check()).toMatchObject({ outcome: "corrected", hold: false, recipients: ["ceo@pmw.com"], primary: "ceo@pmw.com" });
+  });
+
+  it("does not follow a switched-off person's approver that nobody has confirmed", async () => {
+    directory["hod@pmw.com"] = { approver: "ceo@pmw.com", off: true, unconfirmed: true };
+    expect(await check()).toMatchObject({ outcome: "held-no-routing", hold: true });
   });
 
   it("includes the routed person's stand-in in the correction", async () => {

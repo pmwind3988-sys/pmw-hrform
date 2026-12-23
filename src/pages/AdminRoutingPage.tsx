@@ -1136,11 +1136,11 @@ export default function AdminRoutingPage() {
         <DialogTitle sx={{ fontWeight: 700 }}>Remove this person?</DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ fontSize: "0.875rem" }}>
-            {deleteTarget?.personName || deleteTarget?.personEmail} will be taken out of the directory, and
-            anybody who reports to them will have no approver until you point them somewhere else.
+            {deleteTarget?.personName || deleteTarget?.personEmail} will be taken out of the directory.
+            Anybody who reports to them keeps sending requests to their old address until you point them somewhere else.
             <br /><br />
-            For somebody who has left, switching them off is usually better: their old submissions stay readable
-            and nothing new routes to them.
+            For somebody who has left, switch them off instead: requests from the people below them then go to
+            whoever is above them.
           </DialogContentText>
         </DialogContent>
         <DialogActions sx={{ px: 3, py: 2 }}>

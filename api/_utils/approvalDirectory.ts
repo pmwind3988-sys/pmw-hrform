@@ -71,6 +71,8 @@ export function createApprovalDirectoryReader(
 ) {
   const strict = options.strict === true;
   const people = new Map<string, ApprovalDirectoryRow | null>();
+  /** Rows `lookupPerson` read and left out because the person is switched off. */
+  const switchedOff = new Map<string, ApprovalDirectoryRow>();
   let routableRows: Promise<ApprovalDirectoryRow[]> | null = null;
   let columnsPromise: Promise<DirectoryColumnMap | null> | null = null;
 
@@ -123,9 +125,10 @@ export function createApprovalDirectoryReader(
           top: 2,
           preferNonIndexed: true,
         });
-        row = matches
-          .map((match) => toApprovalDirectoryRow(match.fields, map))
-          .find(isRoutableRow) ?? null;
+        const rows = matches.map((match) => toApprovalDirectoryRow(match.fields, map));
+        const off = rows.find((candidate) => !candidate.isActive);
+        if (off) switchedOff.set(key, off);
+        row = rows.find(isRoutableRow) ?? null;
       } catch (error) {
         // Treat a failure as "nobody is listed" so chain layers park with a
         // useful message instead of failing the submission outright.
@@ -138,6 +141,17 @@ export function createApprovalDirectoryReader(
 
     people.set(key, row);
     return row;
+  }
+
+  /**
+   * Somebody switched off, so routing can pass them by and use whoever is above
+   * them. An unconfirmed row's approver is a guess, so it is not handed on.
+   */
+  async function lookupSwitchedOff(email: string): Promise<ApprovalDirectoryRow | null> {
+    if (await lookupPerson(email)) return null;
+    const row = switchedOff.get(directoryEmailKey(email));
+    if (!row) return null;
+    return row.confirmed ? row : { ...row, approverEmail: "" };
   }
 
   async function lookupRoleHolder(
@@ -222,6 +236,10 @@ export function createApprovalDirectoryReader(
   return {
     lookupPerson: async (email: string) => {
       const row = await lookupPerson(email);
+      return row ? toPerson(row) : null;
+    },
+    lookupSwitchedOff: async (email: string) => {
+      const row = await lookupSwitchedOff(email);
       return row ? toPerson(row) : null;
     },
     lookupSubject: async (data: Record<string, unknown>, layerConfig?: unknown) => {
